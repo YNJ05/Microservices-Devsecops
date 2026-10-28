@@ -8,7 +8,7 @@ metadata:
 spec:
   project: default
   source:
-    repoURL: https://github.com/YNJ05/microservices-devsecops-observability.git
+    repoURL: git@github.com:YNJ05/microservices-devsecops-observability.git
     targetRevision: main
     path: k8s
   destination:
