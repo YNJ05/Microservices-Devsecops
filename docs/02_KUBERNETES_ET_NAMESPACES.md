@@ -8,7 +8,7 @@
 ### A. Segmentation par Namespaces (Section 2.2.1, Page 20)
 * Éviter de déployer dans le namespace `default`.
 * Créer **5 namespaces isolés** :
-  1. `sre-lab` : Pour l'application e-commerce supervisée (Gateway, Order, Inventory, User, Frontend).
+  1. `app` : Pour l'application e-commerce supervisée (Gateway, Order, Inventory, User, Frontend).
   2. `argocd` : Réservé à l'opérateur GitOps Argo CD.
   3. `monitoring` : Pour Prometheus, Alertmanager, Node-Exporter.
   4. `logging` : Pour Loki et Promtail.

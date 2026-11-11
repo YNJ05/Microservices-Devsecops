@@ -38,7 +38,7 @@ pipeline {
     }
 
     stages {
-        stage('📥 Checkout Source Code') {
+        stage('Checkout Source Code') {
             steps {
                 echo "Clonage de la branche ${env.BRANCH_NAME ?: 'main'}..."
                 checkout scm
@@ -46,10 +46,10 @@ pipeline {
             }
         }
 
-        stage('🔍 DevSecOps : Audit Statique (SAST / SCA)') {
+        stage('DevSecOps : Audit Statique (SAST / SCA)') {
             steps {
                 script {
-                    echo "🛡️ Exécution des contrôles de sécurité Shift-Left..."
+                    echo "Exécution des contrôles de sécurité Shift-Left..."
                     sh '''
                     if [ "$SERVICE_NAME" = "all" ]; then
                         SERVICES="api-gateway order-service inventory-service user-service frontend"
@@ -59,7 +59,7 @@ pipeline {
 
                     for svc in $SERVICES; do
                         if [ -f "$svc/package.json" ]; then
-                            echo "📦 Audit npm pour $svc..."
+                            echo "Audit npm pour $svc..."
                             (cd "$svc" && npm audit --audit-level=high || true)
                         fi
                     done
@@ -68,10 +68,10 @@ pipeline {
             }
         }
 
-        stage('🔨 Docker Build') {
+        stage('Docker Build') {
             steps {
                 script {
-                    echo "🔨 Construction des images Docker avec le tag immuable: ${IMAGE_TAG}"
+                    echo "Construction des images Docker avec le tag immuable: ${IMAGE_TAG}"
                     sh '''
                     if [ "$SERVICE_NAME" = "all" ]; then
                         SERVICES="api-gateway order-service inventory-service user-service frontend"
@@ -88,16 +88,16 @@ pipeline {
             }
         }
 
-        stage('🛡️ DevSecOps Security Gate : Trivy Container Scan') {
+        stage('DevSecOps Security Gate : Trivy Container Scan') {
             when {
                 expression { return params.RUN_TRIVY_SCAN == true }
             }
             steps {
                 script {
-                    echo "🚨 Analyse des failles de sécurité des conteneurs via Trivy..."
+                    echo "Analyse des failles de sécurité des conteneurs via Trivy..."
                     sh '''
                     if ! command -v trivy >/dev/null 2>&1; then
-                        echo "⚠️ Trivy n'est pas installé sur le runner Jenkins. Installation de secours ou saut..."
+                        echo "Trivy n'est pas installé sur le runner Jenkins. Installation de secours ou saut..."
                     else
                         if [ "$SERVICE_NAME" = "all" ]; then
                             SERVICES="api-gateway order-service inventory-service user-service frontend"
@@ -115,7 +115,7 @@ pipeline {
             }
         }
 
-        stage('🚀 Push Docker Registry') {
+        stage('Push Docker Registry') {
             when {
                 expression { return params.PUSH_IMAGE == true }
             }
@@ -131,13 +131,13 @@ pipeline {
             }
         }
 
-        stage('🔄 Update GitOps Manifests (Argo CD Sync)') {
+        stage('Update GitOps Manifests (Argo CD Sync)') {
             when {
                 expression { return params.UPDATE_GITOPS == true }
             }
             steps {
                 script {
-                    echo "📝 Mise à jour déclarative des tags dans k8s/..."
+                    echo "Mise à jour déclarative des tags dans k8s/..."
                     sh """
                     chmod +x scripts/update-k8s-manifests.sh
                     ./scripts/update-k8s-manifests.sh "${params.SERVICE_NAME}" "${DOCKER_USER}" "${IMAGE_TAG}"
@@ -152,10 +152,10 @@ pipeline {
             cleanWs deleteDirs: true, notFailBuild: true
         }
         success {
-            echo "🎉 PIPELINE RÉUSSI : Les nouveaux artefacts sont prêts et Argo CD synchronise le cluster !"
+            echo "PIPELINE RÉUSSI : Les nouveaux artefacts sont prêts et Argo CD synchronise le cluster !"
         }
         failure {
-            echo "❌ ÉCHEC DU PIPELINE : Veuillez inspecter les logs ci-dessus."
+            echo "ÉCHEC DU PIPELINE : Veuillez inspecter les logs ci-dessus."
         }
     }
 }
