@@ -5,143 +5,193 @@ pipeline {
         buildDiscarder(logRotator(numToKeepStr: '10'))
         timestamps()
         ansiColor('xterm')
+        skipDefaultCheckout(true)
+        disableConcurrentBuilds()
+        disableRestartFromStage()
     }
 
     environment {
         DOCKER_REGISTRY = 'docker.io'
-        DOCKER_USER     = 'ynj05'
-        IMAGE_TAG       = "v1.0.${env.BUILD_NUMBER}"
-        APP_NAMESPACE   = 'app'
+        DOCKER_USER = 'ynj05'
     }
 
     parameters {
         choice(
-            name: 'SERVICE_NAME', 
-            choices: ['api-gateway', 'order-service', 'inventory-service', 'user-service', 'frontend', 'all'], 
-            description: 'Microservice à compiler et déployer'
+            name: 'SERVICE_NAME',
+            choices: ['api-gateway', 'order-service', 'inventory-service', 'user-service', 'frontend', 'all'],
+            description: 'Composant à construire'
         )
         booleanParam(
-            name: 'RUN_TRIVY_SCAN', 
-            defaultValue: true, 
-            description: 'Activer le scan de vulnérabilités DevSecOps (Trivy)'
+            name: 'RUN_TRIVY_SCAN',
+            defaultValue: true,
+            description: 'Scanner les images avec Trivy. Requis pour publier.'
         )
         booleanParam(
-            name: 'PUSH_IMAGE', 
-            defaultValue: false, 
-            description: 'Pousser vers le registre Docker Hub (nécessite credentials dockerhub-id)'
+            name: 'PUSH_IMAGE',
+            defaultValue: false,
+            description: 'Publier les images sur Docker Hub avec le credential dockerhub-id'
         )
         booleanParam(
-            name: 'UPDATE_GITOPS', 
-            defaultValue: true, 
-            description: 'Mettre à jour automatiquement les manifestes Git pour Argo CD'
+            name: 'UPDATE_GITOPS',
+            defaultValue: false,
+            description: 'Publier une branche GitOps pour revue. Requiert PUSH_IMAGE.'
         )
     }
 
     stages {
-        stage('Checkout Source Code') {
+        stage('Validate Parameters') {
             steps {
-                echo "Clonage de la branche ${env.BRANCH_NAME ?: 'main'}..."
-                checkout scm
-                sh 'git status'
+                script {
+                    if (params.UPDATE_GITOPS && !params.PUSH_IMAGE) {
+                        error('UPDATE_GITOPS requiert PUSH_IMAGE.')
+                    }
+                    if (params.PUSH_IMAGE && !params.RUN_TRIVY_SCAN) {
+                        error('La publication requiert RUN_TRIVY_SCAN.')
+                    }
+                    if (params.PUSH_IMAGE && env.BRANCH_NAME && env.BRANCH_NAME != 'main') {
+                        error('La publication est réservée aux builds de main.')
+                    }
+                    def allServices = 'api-gateway order-service inventory-service user-service frontend'
+                    env.SELECTED_SERVICES = params.SERVICE_NAME == 'all' ? allServices : params.SERVICE_NAME
+                }
             }
         }
 
-        stage('DevSecOps : Audit Statique (SAST / SCA)') {
+        stage('Checkout Source Code') {
             steps {
+                checkout scm
                 script {
-                    echo "Exécution des contrôles de sécurité Shift-Left..."
-                    sh '''
-                    if [ "$SERVICE_NAME" = "all" ]; then
-                        SERVICES="api-gateway order-service inventory-service user-service frontend"
-                    else
-                        SERVICES="$SERVICE_NAME"
-                    fi
+                    env.SOURCE_COMMIT = sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
+                    env.IMAGE_TAG = "git-${env.SOURCE_COMMIT.take(12)}-${env.BUILD_NUMBER}"
+                }
+            }
+        }
 
-                    for svc in $SERVICES; do
-                        if [ -f "$svc/package.json" ]; then
-                            echo "Audit npm pour $svc..."
-                            (cd "$svc" && npm audit --audit-level=high || true)
+        stage('Audit npm Dependencies') {
+            steps {
+                sh '''
+                    set -eu
+                    for svc in $SELECTED_SERVICES; do
+                        if [ "$svc" != frontend ]; then
+                            npm --prefix "$svc" audit --omit=dev --audit-level=high
                         fi
                     done
-                    '''
-                }
+                '''
             }
         }
 
         stage('Docker Build') {
             steps {
-                script {
-                    echo "Construction des images Docker avec le tag immuable: ${IMAGE_TAG}"
-                    sh '''
-                    if [ "$SERVICE_NAME" = "all" ]; then
-                        SERVICES="api-gateway order-service inventory-service user-service frontend"
-                    else
-                        SERVICES="$SERVICE_NAME"
-                    fi
-
-                    for svc in $SERVICES; do
-                        echo "Building $DOCKER_USER/$svc:${IMAGE_TAG}..."
-                        docker build -t "$DOCKER_USER/$svc:${IMAGE_TAG}" "./$svc"
+                sh '''
+                    set -eu
+                    for svc in $SELECTED_SERVICES; do
+                        docker build --tag "$DOCKER_REGISTRY/$DOCKER_USER/$svc:$IMAGE_TAG" "./$svc"
                     done
+                '''
+            }
+        }
+
+        stage('Trivy Security Gate') {
+            when {
+                expression { params.RUN_TRIVY_SCAN }
+            }
+            steps {
+                sh '''
+                    set -eu
+                    if ! command -v trivy >/dev/null 2>&1; then
+                        echo "Trivy doit être installé sur l'agent Jenkins." >&2
+                        exit 1
+                    fi
+                    for svc in $SELECTED_SERVICES; do
+                        trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL \
+                            --exit-code 1 "$DOCKER_REGISTRY/$DOCKER_USER/$svc:$IMAGE_TAG"
+                    done
+                '''
+            }
+        }
+
+        stage('Publish Docker Images') {
+            when {
+                expression { params.PUSH_IMAGE }
+            }
+            steps {
+                withCredentials([usernamePassword(
+                    credentialsId: 'dockerhub-id',
+                    usernameVariable: 'REGISTRY_USER',
+                    passwordVariable: 'REGISTRY_TOKEN'
+                )]) {
+                    sh '''
+                        set -eu
+                        set +x
+                        DOCKER_CONFIG=$(mktemp -d)
+                        export DOCKER_CONFIG
+                        trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
+
+                        printf '%s\\n' "$REGISTRY_TOKEN" | docker login "$DOCKER_REGISTRY" \
+                            --username "$REGISTRY_USER" --password-stdin
+                        : > "$DOCKER_CONFIG/published-images"
+
+                        for svc in $SELECTED_SERVICES; do
+                            repository="$DOCKER_REGISTRY/$DOCKER_USER/$svc"
+                            if ! docker push "$repository:$IMAGE_TAG" > "$DOCKER_CONFIG/push.log" 2>&1; then
+                                cat "$DOCKER_CONFIG/push.log" >&2
+                                exit 1
+                            fi
+                            cat "$DOCKER_CONFIG/push.log"
+                            digest=$(awk -v tag="$IMAGE_TAG:" \
+                                '$1 == tag && $2 == "digest:" && $4 == "size:" { count++; digest = $3 }
+                                 END { if (count == 1) print digest }' \
+                                "$DOCKER_CONFIG/push.log")
+                            if ! printf '%s\\n' "$digest" | grep -Ex 'sha256:[0-9a-f]{64}' >/dev/null; then
+                                echo "Digest de publication introuvable pour $repository:$IMAGE_TAG." >&2
+                                exit 1
+                            fi
+                            printf '%s %s@%s\\n' "$svc" "$repository" "$digest" >> "$DOCKER_CONFIG/published-images"
+                        done
+                        cp "$DOCKER_CONFIG/published-images" .gitops-images
                     '''
                 }
             }
         }
 
-        stage('DevSecOps Security Gate : Trivy Container Scan') {
+        stage('Prepare GitOps Review') {
             when {
-                expression { return params.RUN_TRIVY_SCAN == true }
+                expression { params.UPDATE_GITOPS }
             }
             steps {
-                script {
-                    echo "Analyse des failles de sécurité des conteneurs via Trivy..."
+                withCredentials([gitUsernamePassword(
+                    credentialsId: 'gitops-github-id',
+                    gitToolName: 'Default'
+                )]) {
                     sh '''
-                    if ! command -v trivy >/dev/null 2>&1; then
-                        echo "Trivy n'est pas installé sur le runner Jenkins. Installation de secours ou saut..."
-                    else
-                        if [ "$SERVICE_NAME" = "all" ]; then
-                            SERVICES="api-gateway order-service inventory-service user-service frontend"
-                        else
-                            SERVICES="$SERVICE_NAME"
+                        set -eu
+                        remote_main=$(git ls-remote --exit-code origin refs/heads/main)
+                        if [ "$(printf '%s\\n' "$remote_main" | cut -f1)" != "$SOURCE_COMMIT" ]; then
+                            echo "Relancer la promotion depuis le dernier commit de main." >&2
+                            exit 1
                         fi
 
-                        for svc in $SERVICES; do
-                            echo "Scanning image $DOCKER_USER/$svc:${IMAGE_TAG}..."
-                            trivy image --severity HIGH,CRITICAL --format table "$DOCKER_USER/$svc:${IMAGE_TAG}" || true
+                        set --
+                        while read -r service image; do
+                            set -- "$@" "$service" "$image"
+                        done < .gitops-images
+                        ./scripts/update-k8s-manifests.sh "$@"
+
+                        set --
+                        for svc in $SELECTED_SERVICES; do
+                            set -- "$@" "k8s/$svc-deployment.yaml"
                         done
-                    fi
+                        if git diff --quiet HEAD -- "$@"; then
+                            echo "Les digests publiés sont déjà dans Git."
+                            exit 0
+                        fi
+
+                        branch="gitops/$IMAGE_TAG-$SERVICE_NAME"
+                        git -c user.name='Jenkins CI Bot' -c user.email='ci-bot@jenkins.local' \
+                            commit --only -m "ci(gitops): promote $SERVICE_NAME ($IMAGE_TAG)" -- "$@"
+                        git push origin "HEAD:refs/heads/$branch"
+                        echo "Ouvrir une pull request de $branch vers main pour déclencher la synchronisation après fusion."
                     '''
-                }
-            }
-        }
-
-        stage('Push Docker Registry') {
-            when {
-                expression { return params.PUSH_IMAGE == true }
-            }
-            steps {
-                script {
-                    echo "Push vers ${DOCKER_REGISTRY}/${DOCKER_USER}..."
-                    // Décommentez pour injecter le secret Jenkins DockerHub :
-                    // withCredentials([usernamePassword(credentialsId: 'dockerhub-id', usernameVariable: 'USER', passwordVariable: 'PASS')]) {
-                    //     sh "echo $PASS | docker login -u $USER --password-stdin"
-                    //     sh "docker push $DOCKER_USER/$SERVICE_NAME:${IMAGE_TAG}"
-                    // }
-                }
-            }
-        }
-
-        stage('Update GitOps Manifests (Argo CD Sync)') {
-            when {
-                expression { return params.UPDATE_GITOPS == true }
-            }
-            steps {
-                script {
-                    echo "Mise à jour déclarative des tags dans k8s/..."
-                    sh """
-                    chmod +x scripts/update-k8s-manifests.sh
-                    ./scripts/update-k8s-manifests.sh "${params.SERVICE_NAME}" "${DOCKER_USER}" "${IMAGE_TAG}"
-                    """
                 }
             }
         }
@@ -150,12 +200,6 @@ pipeline {
     post {
         always {
             cleanWs deleteDirs: true, notFailBuild: true
-        }
-        success {
-            echo "PIPELINE RÉUSSI : Les nouveaux artefacts sont prêts et Argo CD synchronise le cluster !"
-        }
-        failure {
-            echo "ÉCHEC DU PIPELINE : Veuillez inspecter les logs ci-dessus."
         }
     }
 }

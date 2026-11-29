@@ -1,65 +1,51 @@
 #!/usr/bin/env bash
-set -eo pipefail
+set -euo pipefail
 
-# ==============================================================================
-# Script: update-k8s-manifests.sh
-# Purpose: Updates image tags in declarative Kubernetes manifests for GitOps CD.
-# Reference: INPT Report Chapter 2 - Section 2.2.3 (Listing 2.4)
-# ==============================================================================
-
-SERVICE_INPUT="${1:-}"
-IMAGE_REPO="${2:-devsecops}"
-IMAGE_TAG="${3:-latest}"
-
-if [ -z "$SERVICE_INPUT" ]; then
-    echo "❌ ERROR: Missing arguments."
-    echo "Usage:   $0 <service-name|all> <image-repository-prefix> <image-tag>"
-    echo "Example: $0 api-gateway YNJ05 v1.0.1"
-    echo "Example: $0 all devsecops v1.0.42"
+if (( $# == 0 || $# % 2 != 0 )); then
+    echo "Usage: $0 <service> <repository@sha256:digest> [<service> <repository@sha256:digest> ...]" >&2
     exit 1
 fi
 
-MANIFEST_DIR="k8s"
+manifest_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../k8s" && pwd)
+image_line='^([[:blank:]]+image:[[:blank:]]*).*$'
+declare -A images
+services=()
 
-update_single_service() {
-    local svc="$1"
-    local manifest="${MANIFEST_DIR}/${svc}-deployment.yaml"
-    local full_image="${IMAGE_REPO}/${svc}:${IMAGE_TAG}"
+while (( $# > 0 )); do
+    service=$1
+    image=$2
+    shift 2
 
-    if [ ! -f "$manifest" ]; then
-        echo "⚠️  Warning: Manifest file '$manifest' not found. Skipping."
-        return 0
+    case "$service" in
+        api-gateway | order-service | inventory-service | user-service | frontend) ;;
+        *)
+            echo "Service inconnu : $service." >&2
+            exit 1
+            ;;
+    esac
+
+    image_reference="^([a-z0-9][a-z0-9._:-]*/)+$service@sha256:[a-f0-9]{64}$"
+    if [[ ! $image =~ $image_reference ]]; then
+        echo "Référence d'image par digest invalide pour $service." >&2
+        exit 1
+    fi
+    if [[ -n ${images[$service]+present} ]]; then
+        echo "Le service $service est fourni plusieurs fois." >&2
+        exit 1
     fi
 
-    echo "🔄 Updating $manifest -> image: $full_image"
-    # Match lines like 'image: ...' and replace with target image tag
-    sed -i "s|image: .*|image: ${full_image}|g" "$manifest"
-}
-
-if [ "$SERVICE_INPUT" = "all" ]; then
-    SERVICES=("api-gateway" "order-service" "inventory-service" "user-service" "frontend")
-    for s in "${SERVICES[@]}"; do
-        update_single_service "$s"
-    done
-else
-    update_single_service "$SERVICE_INPUT"
-fi
-
-# Git Commit & Push (if running inside a Git working tree)
-if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    git config user.name "Jenkins CI Bot"
-    git config user.email "ci-bot@jenkins.local"
-    
-    # Check if there are changes to commit
-    if git status --porcelain k8s/ | grep -q "M"; then
-        echo "📝 Staging updated Kubernetes manifests..."
-        git add k8s/*-deployment.yaml
-        git commit -m "ci(gitops): update $SERVICE_INPUT image to $IMAGE_REPO/*:$IMAGE_TAG [skip ci]"
-        
-        echo "🚀 Pushing changes to remote repository..."
-        git push origin HEAD:main
-        echo "✅ GitOps manifests updated and pushed! Argo CD will auto-sync."
-    else
-        echo "ℹ️  No manifest changes detected. Nothing to commit."
+    manifest="$manifest_dir/$service-deployment.yaml"
+    if [[ ! -f $manifest ]] || [[ $(grep -Ec "$image_line" "$manifest") != 1 ]]; then
+        echo "Le manifeste de $service doit contenir exactement une déclaration d'image." >&2
+        exit 1
     fi
-fi
+
+    services+=("$service")
+    images[$service]=$image
+done
+
+for service in "${services[@]}"; do
+    manifest="$manifest_dir/$service-deployment.yaml"
+    sed -i -E "s|$image_line|\1${images[$service]}|" "$manifest"
+    echo "$service → ${images[$service]}"
+done

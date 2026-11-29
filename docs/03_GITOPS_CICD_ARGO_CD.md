@@ -40,60 +40,23 @@
 
 Nous implémentons la CI avec **Jenkins** via un fichier déclaratif `Jenkinsfile` à la racine du dépôt :
 
-### A. Architecture du Pipeline Jenkins (`Jenkinsfile`)
-```groovy
-pipeline {
-    agent any
+### A. Exécuter le pipeline Jenkins
 
-    environment {
-        DOCKER_REGISTRY = 'docker.io'
-        DOCKER_USER     = 'ynj05'
-        IMAGE_TAG       = "v1.0.${env.BUILD_NUMBER}"
-        APP_NAMESPACE   = 'app'
-    }
+L'agent Linux doit avoir Git, Bash, npm, Docker et Trivy. Utiliser la branche `main` pour le job de publication. Jenkins accède au dépôt `origin` en HTTPS avec l'outil Git nommé `Default`.
 
-    stages {
-        stage('📥 Checkout Source Code') {
-            steps {
-                checkout scm
-            }
-        }
+| Mode | `RUN_TRIVY_SCAN` | `PUSH_IMAGE` | `UPDATE_GITOPS` |
+| :--- | :---: | :---: | :---: |
+| Vérifier et construire (par défaut) | true | false | false |
+| Publier une image validée | true | true | false |
+| Publier et préparer la promotion | true | true | true |
 
-        stage('🔍 DevSecOps : Audit Statique (SAST / SCA)') {
-            steps {
-                // Audit des dépendances npm
-                sh '(cd api-gateway && npm audit --audit-level=high || true)'
-            }
-        }
+Choisir `SERVICE_NAME=api-gateway` pour le premier passage. Jenkins audite les dépendances npm livrées par les backends et scanne les images avec Trivy. Un échec du scan, de la publication ou de la lecture du digest arrête le pipeline. Le mode de publication utilise `dockerhub-id` (utilisateur et jeton Docker Hub). Le mode de promotion utilise aussi `gitops-github-id` (utilisateur et jeton GitHub autorisé à pousser une branche).
 
-        stage('🔨 Docker Build') {
-            steps {
-                // Construction avec tag immuable v1.0.${BUILD_NUMBER}
-                sh "docker build -t ${DOCKER_USER}/api-gateway:${IMAGE_TAG} ./api-gateway"
-            }
-        }
+### B. Promouvoir les images revues dans Git
 
-        stage('🛡️ DevSecOps Security Gate : Trivy Container Scan') {
-            steps {
-                // Scan des failles CVE avec Trivy
-                sh "trivy image --severity HIGH,CRITICAL ${DOCKER_USER}/api-gateway:${IMAGE_TAG}"
-            }
-        }
+Le script `scripts/update-k8s-manifests.sh` reçoit des paires service et image résolue par digest. Il valide les références avant de modifier les manifests locaux. Jenkins utilise le digest renvoyé par Docker Hub après le push.
 
-        stage('🔄 Update GitOps Manifests (Argo CD Sync)') {
-            steps {
-                // Mise à jour de k8s/ et commit Git
-                sh "./scripts/update-k8s-manifests.sh api-gateway ${DOCKER_USER} ${IMAGE_TAG}"
-            }
-        }
-    }
-}
-```
-
-### B. Script de mise à jour des manifestes (`scripts/update-k8s-manifests.sh`)
-* Conforme au **Listing 2.4** du rapport.
-* Supporte la mise à jour d'un service individuel ou de tous les microservices (`all`).
-* Committe et pousse automatiquement les changements vers le dépôt GitHub pour déclencher la réconciliation Argo CD.
+Jenkins pousse les modifications sur une branche `gitops/…`. Ouvrir une pull request depuis la branche indiquée par le job et vérifier les digests dans le diff. Une fois la PR fusionnée dans `main`, vérifier dans Argo CD que `microservices-app` est `Synced` et `Healthy` pour la bonne révision, puis valider le flux de commande dans le namespace `app`.
 
 ---
 
@@ -102,6 +65,6 @@ pipeline {
 | Amélioration | Pourquoi c'est supérieur au rapport | Impact Recruteur / Entreprise |
 | :--- | :--- | :--- |
 | **Pipeline Jenkins as Code (`Jenkinsfile`)** | Le rapport utilise Azure DevOps. Jenkins reste l'outil d'orchestration CI le plus répandu en entreprise et sur site (On-Premise / Hybrid Cloud). | **Standard Industriel :** Maîtrise des pipelines déclaratifs Groovy très recherchée sur le marché. |
-| **Security Gate Automatisée (Trivy Scan)** | Le rapport build et push aveuglément. Nous insérons un scan de vulnérabilités `trivy image --severity HIGH,CRITICAL` dans la CI avant validation du commit GitOps. | **Sécurité Shift-Left :** Conforme aux normes DevSecOps bancaires (ISO/IEC 27001 et PCI-DSS). |
+| **Contrôle Trivy bloquant** | Jenkins scanne l'image construite localement et bloque la publication en cas de vulnérabilité `HIGH` ou `CRITICAL`. | GitOps référence le digest d'une image publiée après le scan. |
 | **Argo CD `selfHeal` & `prune`** | Le rapport active seulement `automated`. Avec `selfHeal: true`, si quelqu'un modifie manuellement un pod via `kubectl edit`, Argo CD rétablit automatiquement l'état Git en moins de 10 secondes. | **Gouvernance & Conformité :** Éradication totale du "Configuration Drift" (dérive de configuration non tracée). |
 | **Gestion des Secrets SSH pour Dépôt Privé** | Le rapport utilise un Personal Access Token. Nous utilisons une clé SSH Ed25519 montée dans un secret Kubernetes nativement reconnu par Argo CD. | **Sécurité Défensive :** Chiffrement asymétrique sans risque d'expiration de token PAT. |
