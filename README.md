@@ -9,6 +9,8 @@ End-to-end **DevSecOps, GitOps, and Observability** platform running a 5-service
 
 ## Architecture
 
+![Azure AKS DevSecOps Architecture](assets/azure-aks-architecture.jpg)
+
 ```text
 services/ (frontend Nginx -> api-gateway -> user-service / order-service -> inventory-service)
    │
