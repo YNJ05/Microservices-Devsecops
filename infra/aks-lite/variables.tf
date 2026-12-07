@@ -45,3 +45,9 @@ variable "authorized_ip_ranges" {
   description = "CIDR ranges allowed to reach the AKS API server (e.g. operator public IP /32)."
   default     = []
 }
+
+variable "alert_email" {
+  type        = string
+  description = "Optional email address for Azure Monitor alert notifications."
+  default     = ""
+}

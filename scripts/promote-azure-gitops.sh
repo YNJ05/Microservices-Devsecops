@@ -16,6 +16,9 @@ extra_args=()
 if [[ "${AZURE_USE_MANAGED_IDENTITY_PULL:-false}" == "true" ]]; then
     extra_args+=(--no-pull-secret)
 fi
+if [[ -n "${AZURE_TELEMETRY_CLIENT_IDS:-}" ]]; then
+    extra_args+=(--aks-telemetry-identities "$AZURE_TELEMETRY_CLIENT_IDS")
+fi
 python3 "$source_dir/scripts/prepare-azure-gitops.py" "${extra_args[@]}" "$scratch/gitops" "$source_dir/.gitops-images"
 git -C "$scratch/gitops" add -- apps/microservices
 if git -C "$scratch/gitops" diff --cached --quiet; then

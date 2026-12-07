@@ -125,6 +125,13 @@ resource "azurerm_kubernetes_cluster" "lab" {
     dns_service_ip      = "10.240.0.10"
   }
 
+  oms_agent {
+    log_analytics_workspace_id      = azurerm_log_analytics_workspace.lab.id
+    msi_auth_for_monitoring_enabled = true
+  }
+
+  monitor_metrics {}
+
   depends_on = [
     azurerm_role_assignment.aks_network,
     azurerm_role_assignment.aks_kubelet_operator,

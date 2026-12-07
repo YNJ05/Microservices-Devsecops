@@ -13,7 +13,9 @@ spec:
   namespaceResourceWhitelist:
     - { group: apps, kind: Deployment }
     - { group: "", kind: Service }
+    - { group: "", kind: ServiceAccount }
     - { group: networking.k8s.io, kind: NetworkPolicy }
+    - { group: azmonitoring.coreos.com, kind: PodMonitor }
 ---
 apiVersion: argoproj.io/v1alpha1
 kind: Application
