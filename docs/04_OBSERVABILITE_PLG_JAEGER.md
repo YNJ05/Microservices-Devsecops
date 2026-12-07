@@ -1,120 +1,56 @@
-# Partie 4 : Observabilité Totale (Stack PLG + Jaeger Tracing)
-**Référence Rapport INPT :** Chapitre 2 — Sections 2.3.1 et 2.3.2 (Pages 27 à 37, Listing 2.5, Figures 2.11 à 2.17) & Chapitre 3 (Pages 35-36)
+# 04 — Métriques, logs et traces en local
 
----
+| Signal | Parcours sur Minikube |
+| --- | --- |
+| Métriques | Prometheus découvre les quatre backends dans `app` et interroge `/metrics`. Grafana affiche les requêtes, la latence, le compteur de commandes et le stock |
+| Logs | Alloy lit stdout via l’API Kubernetes avec un droit limité à `app`, puis envoie les logs à Loki |
+| Traces | OpenTelemetry instrumente HTTP, Express et le `fetch` natif basé sur Undici, puis exporte les traces vers Jaeger en OTLP HTTP |
+| Corrélation | Le même `trace_id` figure dans les logs de la Gateway, des commandes et du stock. Grafana peut l’utiliser pour ouvrir directement la trace Jaeger |
 
-## 1. Ce qu'il faut faire d'après le rapport INPT
+Les [manifests d’observabilité](../k8s/observability) installent les collecteurs et Grafana avec des versions épinglées. Alertmanager est utilisé à l’étape 05. Ils utilisent un stockage de lab éphémère et des Services internes. Prometheus et Alloy ont chacun un ServiceAccount et des droits limités au namespace `app`. [Découverte Kubernetes avec Prometheus](https://prometheus.io/docs/prometheus/latest/configuration/configuration/) · [Collecte des logs avec Alloy](https://grafana.com/docs/alloy/latest/collect/logs-in-kubernetes/) · [Jaeger](https://www.jaegertracing.io/docs/2.23/getting-started/)
 
-### A. Les 3 Piliers de l'Observabilité (Section 2.3.1, Page 27)
-* **Métriques (Metrics) :** Mesures numériques chronologiques collectées par **Prometheus** (ex: `http_requests_total`, latence, utilisation CPU/mémoire des nœuds et pods).
-* **Logs :** Enregistrements textuels horodatés capturés par **Promtail** (DaemonSet sur chaque nœud K8s) et centralisés dans **Loki**.
-* **Traces :** Suivi distribué du cheminement d'une requête HTTP à travers la chaîne de microservices via **Jaeger** et **OpenTelemetry**.
-* **Grafana :** Panneau de contrôle unique centralisant la visualisation des trois piliers.
+## Installer la collecte
 
-### B. Déploiement via Helm (Section 2.3.1, Page 27)
-1. **Ajout des dépôts Helm officiels :**
-   ```bash
-   helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
-   helm repo add grafana https://grafana.github.io/helm-charts
-   helm repo add jaegertracing https://jaegertracing.github.io/helm-charts
-   helm repo update
-   ```
-2. **Installation ordonnée par namespace isolé :**
-   * **Prometheus Stack :**
-     ```bash
-     helm install prometheus prometheus-community/kube-prometheus-stack --namespace monitoring
-     ```
-   * **Loki :**
-     ```bash
-     helm install loki grafana/loki -f values.yaml --namespace logging
-     ```
-   * **Promtail :**
-     ```bash
-     helm upgrade --install promtail grafana/promtail --values values1.yaml --namespace logging
-     ```
-   * **Jaeger All-in-One :**
-     ```bash
-     helm install jaeger jaegertracing/jaeger-all-in-one --namespace tracing
-     ```
-   * **Grafana :**
-     ```bash
-     helm install grafana grafana/grafana --namespace monitoring
-     ```
+Depuis la racine, remplace le contexte `minikube` si ton profil porte un autre nom. La commande de création du secret sert à la première installation. Garde le fichier du mot de passe dans un dossier privé pour te connecter à Grafana avec le compte `admin`.
 
-### C. Configuration Cruciale de Promtail (Listing 2.5, Page 30)
-* Le rapport met en évidence un piège critique : par défaut, Promtail ne collecte pas les logs des nouveaux namespaces sans configuration explicite.
-* **Paramètres essentiels dans `values-promtail.yaml` :**
-  ```yaml
-  config:
-    clients:
-      - url: http://loki-gateway.logging.svc.cluster.local:80/loki/api/v1/push
-        tenant_id: 1
+```bash
+kubectl --context=minikube apply -f k8s/00-namespaces.yaml
+password_file=$(mktemp)
+openssl rand -hex 24 | tr -d '\n' > "$password_file"
+kubectl --context=minikube -n monitoring create secret generic grafana-admin \
+  --from-file=password="$password_file"
+kubectl --context=minikube apply --dry-run=server -f k8s/observability/
+kubectl --context=minikube apply -f k8s/observability/
+kubectl --context=minikube -n monitoring get pods
+kubectl --context=minikube -n logging get pods
+kubectl --context=minikube -n tracing get pods
+```
 
-    scrape_configs:
-      - job_name: kubernetes-pods
-        kubernetes_sd_configs:
-          - role: pod
-            namespaces:
-              names:
-                - "sre-lab"
-                - "logging"
-        pipeline_stages:
-          - docker: {}
-        relabel_configs:
-          - source_labels: [__meta_kubernetes_pod_node_name]
-            target_label: __host__
-          - action: replace
-            source_labels: [__meta_kubernetes_pod_name]
-            target_label: pod
-          - action: replace
-            source_labels: [__meta_kubernetes_namespace]
-            target_label: namespace
-          - action: replace
-            source_labels: [__meta_kubernetes_container_name]
-            target_label: container
-          - action: labelmap
-            regex: __meta_kubernetes_pod_label_(.+)
-  ```
+## Déployer les backends instrumentés
 
-### D. Interconnexion des Data Sources dans Grafana (Figure 2.11, Page 28)
-* Configuration des sources de données avec les adresses DNS Kubernetes internes :
-  * **Prometheus :** `http://prometheus-server.monitoring.svc.cluster.local:80` (ou service kube-stack).
-  * **Alertmanager :** `http://prometheus-alertmanager.monitoring.svc.cluster.local:9093`.
-  * **Jaeger :** `http://jaeger-all-in-one.tracing.svc.cluster.local:16686`.
-  * **Loki :** `http://loki-gateway.logging.svc.cluster.local:80` avec le header d'authentification multi-tenant `X-Scope-OrgID: 1`.
+Reconstruis et charge les images avec la méthode de [l’étape 02](02_KUBERNETES_ET_NAMESPACES.md), puis applique les manifests applicatifs. Si tu réutilises les tags du lab, vérifie que les Pods ont été recréés avec les nouvelles images. Si Argo CD suit ton dépôt applicatif, livre les nouveaux manifests et digests via Git. Dans le profil isolé de recette, l’auto-sync de l’application temporaire de l’étape 03 a été suspendu pendant le déploiement direct.
 
-### E. Retours d'Expérience et Pièges Résolus (Chapitre 3, Pages 35-36)
-1. **Loki "No Data" :** Résolu en déployant Promtail avec le `tenant_id: 1` correspondant au header Loki et en ajoutant le namespace `sre-lab` dans les cibles de scraping.
-2. **Incompatibilité de Protocole Jaeger :** Conflit entre l'ancien protocole Thrift (port `14268`) et le standard moderne OpenTelemetry OTLP gRPC/HTTP (ports `4317`/`4318`).
-3. **Bug NPM OpenTelemetry :** L'erreur `Resource is not a constructor` liée aux versions obsolètes de packages `@opentelemetry/resources` corrigée en unifiant les packages OTel.
-4. **Cache d'images Minikube :** L'utilisation initiale du tag `:latest` laissait les pods sur d'anciennes versions sans traçage. Résolu par l'imposition de tags immuables via `Build.BuildId`.
+Les backends utilisent Node.js 24 et démarrent la collecte des traces quand un endpoint OTLP est configuré. Kubernetes fournit `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://jaeger.tracing.svc.cluster.local:4318/v1/traces`. Le service est identifié par son nom de package et propage le contexte W3C. Les probes `/healthz` et les collectes `/metrics` sont exclues des traces. [OpenTelemetry Node.js](https://opentelemetry.io/docs/languages/js/getting-started/nodejs/) · [Configuration de l’export OTLP](https://opentelemetry.io/docs/specs/otel/protocol/exporter/)
 
----
+## Vérifier une commande
 
-## 2. Ce que nous allons faire qui matche notre démarche
+Lance les port-forwards dans des terminaux séparés.
 
-1. **Fichiers Helm déclaratifs prêts à déployer :**
-   * Structure organisée dans `helm/` :
-     ```
-     helm/
-     ├── values-loki.yaml             # Single-binary / Microservices config avec tenant_id: 1
-     ├── values-promtail.yaml         # Reproduction exacte du Listing 2.5
-     ├── values-prometheus-stack.yaml # Désactivation Grafana doublon, activation ServiceMonitors
-     └── datasources-provisioning.yaml# Injection automatique des 4 sources dans Grafana
-     ```
-2. **Instrumentation Node.js propre et prête :**
-   * Nos microservices possèdent déjà `tracing.js` préchargé (`node -r ./tracing.js`).
-   * Compatibilité double assurée : export vers Jaeger via endpoint paramétrable par variable d'environnement `OTEL_EXPORTER_JAEGER_ENDPOINT`.
-3. **Génération de charge continue :**
-   * Le script `./test-flow.sh` et le bouton "Traffic Generator" de notre frontend Apple Dark Mode permettent de saturer les compteurs Prometheus et de générer des traces riches dans Jaeger en continu.
+```bash
+kubectl --context=minikube -n app port-forward svc/frontend-svc 8080:80
+kubectl --context=minikube -n monitoring port-forward svc/grafana 3000:3000
+kubectl --context=minikube -n tracing port-forward svc/jaeger 16686:16686
+```
 
----
+1. Lance la [recette métier](01_ARCHITECTURE_ET_DOCKER_COMPOSE.md#rejouer-la-recette-métier) avec `BASE_URL=http://127.0.0.1:8080`.
+2. Dans Grafana Explore, choisis Prometheus et interroge `up{job="cartops"}`. Les quatre cibles doivent être à `1`. Vérifie ensuite `orders_total{status="confirmed"}`, `inventory_stock_level_total{item_id="item3"}` et `http_request_duration_seconds_bucket{service="api-gateway",method="POST",status_code="201"}`.
+3. Dans Grafana Explore, choisis Loki et interroge `{namespace="app",container="api-gateway"} |= "POST /api/orders"`. Récupère le `trace_id` de la réponse 201, puis cherche-le avec `{namespace="app"} |= "trace_id=<id>"`. Vérifie les logs de la Gateway, des commandes et du stock.
+4. Ouvre le lien TraceID depuis le log ou affiche la trace dans Jaeger. Les trois services doivent apparaître dans une même trace. Le port-forward expose l’interface Jaeger sur `http://127.0.0.1:16686`.
 
-## 3. Ce que nous allons ajouter pour améliorer le projet (Valeur Carrière / DevSecOps)
+Les ressources de collecte restent actives dans Minikube entre les recettes. Les logs et métriques sont stockés dans les volumes `emptyDir` du lab et les traces en mémoire dans Jaeger. Les données peuvent être perdues au remplacement d’un Pod. Pour le parcours cloud, [Azure Monitor](11_OBSERVABILITE_AZURE.md) reprend les trois signaux.
 
-| Amélioration | Pourquoi c'est supérieur au rapport | Impact Recruteur / Entreprise |
-| :--- | :--- | :--- |
-| **Corrélation Traces <-> Logs (TraceID Injection)** | Dans le rapport, logs et traces sont séparés dans deux onglets. Nous injectons automatiquement le `trace_id` dans chaque log JSON généré. Dans Grafana, un bouton **"Explore Trace"** apparaît directement sur chaque log d'erreur ! | **Efficacité Opérationnelle SRE :** Réduction drastique du MTTR (*Mean Time To Resolution*) lors des incidents de production. |
-| **OpenTelemetry Collector unifié** | Le rapport connecte directement les services à Jaeger. La norme industrielle actuelle consiste à insérer l'OTel Collector comme agent intermédiaire (filtrage, batching, masking de PII). | **Architecture Cloud-Native :** Standard CNCF moderne adopté par 100% des entreprises du CAC40 et FAANG. |
-| **Format de Logs JSON structuré (Pino / Winston)** | Le rapport utilise des `console.log()` simples en chaîne de caractères. Nous structurons les logs en JSON : `{"level":"info","service":"order-service","orderId":"ord-123","duration_ms":42}`. | **Indexation Promtail / Loki haute performance :** Permet des requêtes LogQL avancées (`| json | duration_ms > 100`). |
-| **ServiceMonitor CRD au lieu des annotations pod** | L'opérateur Prometheus de CoreOS recommande les `ServiceMonitor` plutôt que les annotations `prometheus.io/scrape` pour un contrôle fin des métriques au niveau cluster. | **Best Practice Kubernetes SRE :** Évite les pertes de métriques lors des redémarrages de pods. |
+## Résultat de la recette
+
+Sur Minikube, la commande via Nginx a renvoyé **HTTP 201** et le stock de `item3` est passé de **200 à 198**. Les quatre cibles applicatives étaient `UP`. Le compteur de commandes, le stock et l’histogramme de latence HTTP ont été vérifiés en interrogeant Prometheus depuis Grafana.
+
+Loki a renvoyé les logs de la Gateway, des commandes et du stock pour le trace ID `bede441e337a36809b2556901453013c`. Jaeger a retrouvé le même identifiant avec **26 spans** sur les trois services. Docker Compose a aussi passé la recette métier avec les nouvelles images Node.js 24.

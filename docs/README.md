@@ -1,44 +1,31 @@
-# Documentation Officielle du Projet SRE, GitOps & DevSecOps
-**Base de Référence :** Rapport Technique INPT — *Cycle de vie DevOps complet : Intégration, Déploiement GitOps et Observabilité totale d'une application microservices* (Zakarya Belaid & Adil El Hihi, sous la direction de Hassan El Farssi).
+# Documentation de Microservices Application
 
----
+Microservices Application réunit un frontend Nginx, une API Gateway et trois services Node.js pour les utilisateurs, les commandes et le stock. Le parcours commence sur le poste de développement et détaille le déploiement de la même application sur Azure avec Terraform, Jenkins, ACR et Argo CD. Le [README du dépôt](../README.md) présente l’arborescence et le démarrage local.
 
-## 🧭 Structure et Organisation de la Documentation
+La [feuille de route](ROADMAP_SRE_DEVOPS_PROJECT.md) distingue le code disponible, les écarts à corriger et les critères de validation de chaque étape.
 
-La documentation technique est découpée en **6 dossiers thématiques**, chacun structuré selon notre méthodologie tripartite rigoureuse :
-1. **Section 1 : Ce qu'il faut faire d'après le rapport INPT** (Exigences académiques, listings, commandes et captures officielles).
-2. **Section 2 : Ce que nous allons faire qui matche notre démarche** (Implémentation concrète, scripts, fichiers du dépôt et adaptations).
-3. **Section 3 : Ce que nous ajoutons pour améliorer le projet** (Sécurité DevSecOps, standards industriels et valorisation pour les entretiens techniques).
+## Parcours local
 
----
+| Étape | Guide | Résultat attendu |
+| --- | --- | --- |
+| 01 | [Architecture et Docker Compose](01_ARCHITECTURE_ET_DOCKER_COMPOSE.md) | Une commande HTTP 201 réduit le stock via Nginx |
+| 02 | [Kubernetes et namespaces](02_KUBERNETES_ET_NAMESPACES.md) | Les cinq déploiements sont prêts sur Minikube |
+| 03 | [Jenkins et Argo CD](03_GITOPS_CICD_ARGO_CD.md) | Une image scannée est promue par digest via Git |
+| 04 | [Métriques, logs et traces](04_OBSERVABILITE_PLG_JAEGER.md) | Les trois signaux sont consultables pour une commande |
+| 05 | [Dashboards, SLO et alertes](05_DASHBOARDS_SLO_ALERTING_SLACK.md) | Un incident de lab déclenche une alerte puis se résout |
+| 06 | [Contrôles DevSecOps et preuves](06_BONUS_CARRIERE_ET_DEVSECOPS.md) | Les échecs de sécurité et le rollback sont démontrables |
 
-## 📚 Sommaire des Fichiers de Documentation
+## Parcours Azure
 
-| Fichier | Titre de la Phase | Référence Rapport INPT | Statut |
-| :--- | :--- | :--- | :--- |
-| 🗺️ [ROADMAP_SRE_DEVOPS_PROJECT.md](file:///home/yassin/Downloads/Code/INE3/DevSecOps/docs/ROADMAP_SRE_DEVOPS_PROJECT.md) | **Feuille de Route Globale & Audit** | Vue d'ensemble Chapitres 1, 2, 3 | ✅ Validé |
-| 📄 [01_ARCHITECTURE_ET_DOCKER_COMPOSE.md](file:///home/yassin/Downloads/Code/INE3/DevSecOps/docs/01_ARCHITECTURE_ET_DOCKER_COMPOSE.md) | **Partie 1 : Architecture des Microservices & Docker Compose** | Chapitre 2 — Sections 2.1.1 à 2.1.4 (pp. 13-20) | ✅ Validé & Testé |
-| 📄 [02_KUBERNETES_ET_NAMESPACES.md](file:///home/yassin/Downloads/Code/INE3/DevSecOps/docs/02_KUBERNETES_ET_NAMESPACES.md) | **Partie 2 : Déploiement Kubernetes & Isolation par Namespaces** | Chapitre 2 — Sections 2.2.1 et 2.2.2 (pp. 20-23) | 📋 Documenté & Prêt |
-| 📄 [03_GITOPS_CICD_ARGO_CD.md](file:///home/yassin/Downloads/Code/INE3/DevSecOps/docs/03_GITOPS_CICD_ARGO_CD.md) | **Partie 3 : Boucle GitOps (CI/CD) avec Azure DevOps, GitHub Actions & Argo CD** | Chapitre 2 — Sections 2.2.3 et 2.3 (pp. 22-27) | 📋 Documenté & Prêt |
-| 📄 [04_OBSERVABILITE_PLG_JAEGER.md](file:///home/yassin/Downloads/Code/INE3/DevSecOps/docs/04_OBSERVABILITE_PLG_JAEGER.md) | **Partie 4 : Observabilité Totale (Stack PLG + Jaeger Tracing)** | Chapitre 2 — Sections 2.3.1 et 2.3.2 (pp. 27-37) | 📋 Documenté & Prêt |
-| 📄 [05_DASHBOARDS_SLO_ALERTING_SLACK.md](file:///home/yassin/Downloads/Code/INE3/DevSecOps/docs/05_DASHBOARDS_SLO_ALERTING_SLACK.md) | **Partie 5 : Tableaux de Bord SRE, Alerting Proactif & Slack** | Chapitre 2 — Section 2.4 (pp. 37-43) | 📋 Documenté & Prêt |
-| 📄 [06_BONUS_CARRIERE_ET_DEVSECOPS.md](file:///home/yassin/Downloads/Code/INE3/DevSecOps/docs/06_BONUS_CARRIERE_ET_DEVSECOPS.md) | **Partie 6 : DevSecOps Avancé, Trivy, Kyverno & Valorisation CV/Carrière** | Chapitre 3 — Perspectives (pp. 35-36) + Marché Tech | 💎 Bonus Carrière |
+| Étape | Guide | Résultat attendu |
+| --- | --- | --- |
+| 07 | [Architecture Azure sécurisée](07_ARCHITECTURE_AZURE.md) | Région, topologie, budget et accès choisis |
+| 08 | [Terraform, réseau, AKS et ACR](08_TERRAFORM_AKS_ACR.md) | Le state, l’API AKS, le registre et le coffre utilisent le réseau privé |
+| 09 | [Jenkins et publication ACR](09_JENKINS_ACR.md) | Les cinq images scannées sont publiées avec leurs digests |
+| 10 | [GitOps Argo CD sur AKS](10_ARGOCD_AKS.md) | Le merge d’une PR déclenche le déploiement dans AKS |
+| 11 | [Observabilité Azure](11_OBSERVABILITE_AZURE.md) | Les métriques, les logs, les traces et une alerte sont vérifiés |
+| 12 | [Recette, coûts et cycle de vie](12_RECETTE_CYCLE_DE_VIE_AZURE.md) | Le lab est démontrable et sa remise en service documentée |
 
----
+Le guide 01 sert de test de référence pour Azure. Les étapes 02 à 06 servent à pratiquer chaque composant en local et leurs résultats peuvent être reproduits directement dans les étapes Azure correspondantes.
 
-## ⚡ État Actuel d'Exécution & Commandes de Validation
-
-À ce stade du projet, nous nous sommes arrêtés à la fin de la **Partie 1 (Validation Docker Compose)** conformément aux consignes :
-* Tous les microservices tournent en conteneurs isolés via `docker compose up -d`.
-* Le frontend épuré style **Apple Dark Mode** (Ubuntu Sans) est en ligne sur `http://localhost:4000`.
-* L'API Gateway est accessible sur `http://localhost:8000`.
-* Les endpoints d'observabilité `/healthz` et `/metrics` sont actifs et instrumentés sur les 4 microservices backend.
-
-### Pour vérifier l'état du projet en 1 seconde :
-```bash
-# Vérification des conteneurs en cours d'exécution
-docker compose ps
-
-# Exécution de la suite de tests automatisée (7 tests de santé et de flux inter-services)
-./test-flow.sh
-```
+Référence académique du parcours local · *Cycle de vie DevOps complet — Intégration, Déploiement GitOps et Observabilité totale d’une application microservices*, Zakarya Belaid et Adil El Hihi, sous la direction de Hassan El Farssi, INPT.

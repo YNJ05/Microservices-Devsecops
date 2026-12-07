@@ -1,91 +1,59 @@
-# Partie 2 : Déploiement Kubernetes & Isolation par Namespaces
-**Référence Rapport INPT :** Chapitre 2 — Sections 2.2.1 et 2.2.2 (Pages 20 à 23)
+# 02 — Kubernetes local et namespaces
 
----
+## Préparer le cluster et les images
 
-## 1. Ce qu'il faut faire d'après le rapport INPT
+Ce guide utilise Minikube, Docker et `kubectl`. Depuis la racine du dépôt, démarre le cluster et vérifie que son nœud est `Ready`. Les manifests emploient des références `devsecops/…` avec des tags définis dans Git. Construis les images avec Docker, importe-les dans le nœud, puis attribue-leur les références exactes attendues par les Deployments. [Installation de Minikube](https://minikube.sigs.k8s.io/docs/start/) · [Gestion des images dans Minikube](https://minikube.sigs.k8s.io/docs/commands/image/)
 
-### A. Segmentation par Namespaces (Section 2.2.1, Page 20)
-* Éviter de déployer dans le namespace `default`.
-* Créer **5 namespaces isolés** :
-  1. `app` : Pour l'application e-commerce supervisée (Gateway, Order, Inventory, User, Frontend).
-  2. `argocd` : Réservé à l'opérateur GitOps Argo CD.
-  3. `monitoring` : Pour Prometheus, Alertmanager, Node-Exporter.
-  4. `logging` : Pour Loki et Promtail.
-  5. `tracing` : Pour l'instance Jaeger all-in-one.
-* Commande : `kubectl create namespace <nom>`
+```bash
+minikube start -p minikube --driver=docker --container-runtime=docker
+kubectl --context=minikube get nodes
+for service in api-gateway order-service inventory-service user-service frontend; do
+  image=$(awk '$1 == "image:" {print $2; exit}' "k8s/$service-deployment.yaml")
+  host_image="cartops-local/$service:dev"
+  test -n "$image" || exit 1
+  docker build --tag "$host_image" "./services/$service" || exit 1
+  minikube -p minikube image load --daemon "$host_image" || exit 1
+  minikube -p minikube image tag "$host_image" "$image" || exit 1
+  minikube -p minikube image ls | grep -Fqx "docker.io/$image" || exit 1
+done
+kubectl --context=minikube apply -f k8s/00-namespaces.yaml
+kubectl --context=minikube apply --dry-run=server -f k8s/
+kubectl --context=minikube apply -f k8s/
+for service in api-gateway order-service inventory-service user-service frontend; do
+  kubectl --context=minikube -n app rollout status "deployment/$service" --timeout=180s || exit 1
+done
+kubectl --context=minikube -n app get deploy,pod,svc
+```
 
-### B. Conception des Manifestes Kubernetes Déclaratifs (Section 2.2.2, Pages 20-23)
-Pour chaque microservice, définir deux objets Kubernetes essentiels dans un dossier `k8s/` :
-1. **`Deployment` (Listing 2.1) :**
-   * Spécifie le nombre de répliques (ex: `replicas: 1`).
-   * Image Docker versionnée (ex: `zakaryab2003/fsdevopsapi:71`).
-   * **Annotations de Scraping Prometheus :**
-     ```yaml
-     metadata:
-       annotations:
-         prometheus.io/scrape: 'true'
-         prometheus.io/path: '/metrics'
-         prometheus.io/port: '8000'
-     ```
-   * **Sondes de Santé (Liveness / Readiness Probes) :**
-     ```yaml
-     livenessProbe:
-       httpGet:
-         path: /healthz
-         port: 8000
-       initialDelaySeconds: 30
-       periodSeconds: 10
-     readinessProbe:
-       httpGet:
-         path: /healthz
-         port: 8000
-       initialDelaySeconds: 15
-       periodSeconds: 5
-     ```
-   * **Variables d'environnement inter-services :**
-     * Format FQDN Kubernetes : `http://<service-name>.<namespace>.svc.cluster.local:<port>`
-     * Exemple : `ORDER_SERVICE_URL="http://order-service-svc.sre-lab:3001"`
-     * Jaeger traces : `OTEL_EXPORTER_JAEGER_ENDPOINT="http://jaeger-all-in-one.tracing.svc.cluster.local:14268/api/traces"`
-   * **Quotas de ressources (Requests & Limits) :**
-     * Requests : `memory: "128Mi"`, `cpu: "250m"`
-     * Limits : `memory: "256Mi"`, `cpu: "500m"`
-2. **`Service` (Listing 2.2) :**
-   * Services internes (`user-service-svc`, `order-service-svc`, `inventory-service-svc`) : type `ClusterIP` (inaccessibles depuis l'extérieur du cluster).
-   * Service point d'entrée (`api-gateway-svc`) : type `NodePort` (ex : `nodePort: 30007`) ou `LoadBalancer`.
-   * Service Web (`frontend-svc`) : type `NodePort` (ex : `nodePort: 30000`) ou `LoadBalancer`.
+Si `kubectl` n’est pas installé sur le poste, remplace `kubectl --context=minikube` par `minikube -p minikube kubectl --` dans les exemples.
 
----
+Le dry-run demande au serveur Kubernetes de valider les objets avant l’application réelle. La commande `kubectl apply -f k8s/` traite les fichiers à la racine du répertoire. L’application située dans `k8s/argocd/` sera installée à l’étape GitOps. En cas de reconstruction avec un tag déjà utilisé, redémarre les déploiements de ton lab pour que les Pods emploient l’image reconstruite. Pour une livraison révisable, utilise ensuite un digest.
 
-## 2. Ce que nous allons faire qui matche notre démarche
+| Namespace | Ressources prévues |
+| --- | --- |
+| `app` | Les cinq Deployments et leurs Services |
+| `argocd` | Réservé à Argo CD, installé à l’étape 03 |
+| `monitoring` | Réservé à Prometheus et Grafana, installés à l’étape 04 |
+| `logging` | Réservé à Loki et à la collecte, installés à l’étape 04 |
+| `tracing` | Réservé à Jaeger et, selon le montage, à un collecteur OTLP |
 
-1. **Création d'un dossier `k8s/` structuré :**
-   ```
-   k8s/
-   ├── 00-namespaces.yaml               # Définition déclarative des 5 namespaces
-   ├── api-gateway-deployment.yaml      # Déploiement + Service NodePort
-   ├── order-service-deployment.yaml    # Déploiement + Service ClusterIP
-   ├── inventory-service-deployment.yaml# Déploiement + Service ClusterIP
-   ├── user-service-deployment.yaml     # Déploiement + Service ClusterIP
-   └── frontend-deployment.yaml         # Déploiement + Service NodePort
-   ```
-2. **Utilisation d'un fichier déclaratif pour les namespaces :**
-   Plutôt que des commandes `kubectl create namespace` manuelles éphémères, utiliser un manifeste déclaratif `00-namespaces.yaml` compatible GitOps.
-3. **Paramétrage des probes sur `/healthz` :**
-   Directement reliées aux endpoints `/healthz` que nous avons validés en local dans la Partie 1.
-4. **Communication DNS interne Kubernetes :**
-   Configuration de `app-network` via CoreDNS K8s :
-   * `http://order-service-svc.sre-lab.svc.cluster.local:3001`
-   * `http://inventory-service-svc.sre-lab.svc.cluster.local:3002`
-   * `http://user-service-svc.sre-lab.svc.cluster.local:3003`
+Ces namespaces organisent les ressources par rôle. Les règles réseau entre workloads font partie du [durcissement AKS](10_ARGOCD_AKS.md).
 
----
+## Vérifier les dépendances
 
-## 3. Ce que nous allons ajouter pour améliorer le projet (Valeur Carrière / DevSecOps)
+Le frontend dépend du Service `api-gateway` sur 8000. La Gateway contacte `user-service-svc`, `order-service-svc` et `inventory-service-svc`. Le backend des commandes contacte aussi `inventory-service-svc`. Les quatre backends ont chacun deux noms de Service dans les manifests. Chaque paire sélectionne les mêmes Pods. Les EndpointSlices permettent de vérifier que les Services dirigent le trafic vers des Pods prêts. Pour une adaptation Azure, conserve les noms utilisés par Nginx et les variables d’environnement, ou adapte l’ensemble dans le même changement Git.
 
-| Amélioration | Pourquoi c'est supérieur au rapport | Impact Recruteur / Entreprise |
-| :--- | :--- | :--- |
-| **Kustomize ou Helm pour les Manifestes** | Le rapport utilise des fichiers YAML bruts avec des `sed -i` fragiles. Kustomize permet de gérer des environnements (`dev`, `staging`, `prod`) proprement. | **Standard de l'Industrie :** Évite les erreurs de script shell lors des mises à jour d'images. |
-| **SecurityContext Kubernetes** | Définir dans chaque pod : `runAsNonRoot: true`, `readOnlyRootFilesystem: false`, `allowPrivilegeEscalation: false`. | **DevSecOps Hardening :** Conforme aux benchmarks de sécurité CIS Kubernetes. |
-| **NetworkPolicies (Zero-Trust Réseau)** | Dans le rapport, n'importe quel pod peut contacter n'importe quel pod. Une `NetworkPolicy` interdit l'accès direct aux bases/services internes sauf depuis la Gateway. | **Sécurité Défensive :** Démontre une maîtrise de la segmentation réseau cloud-native avancée. |
-| **Horizontal Pod Autoscaler (HPA)** | Ajouter un HPA basé sur l'utilisation CPU (`> 70%`) ou le taux de requêtes Prometheus (`http_requests_total`). | **Scalabilité SRE :** Montre comment Kubernetes absorbe automatiquement les pics de charge réels. |
+```bash
+kubectl --context=minikube -n app get endpointslices
+kubectl --context=minikube -n app port-forward svc/frontend-svc 8080:80
+```
+
+Dans un autre terminal, exporte `BASE_URL=http://127.0.0.1:8080` et exécute [la recette métier](01_ARCHITECTURE_ET_DOCKER_COMPOSE.md#rejouer-la-recette-métier). Elle contrôle les trois services métier dans `/gateway-health`, une réponse HTTP 201 et la baisse du stock. Les probes `/healthz` des backends vérifient le processus individuel. Pour une image en erreur, regarde les événements avec `kubectl --context=minikube -n app describe pod <pod>`. Lorsque le frontend redémarre, vérifie l’existence du Service `api-gateway`, puis les logs Nginx.
+
+Le passage à des Services `ClusterIP`, à des règles réseau explicites et aux digests ACR est détaillé dans [le guide AKS](10_ARGOCD_AKS.md).
+
+## Résultat de la recette
+
+Sur un profil Minikube isolé avec Kubernetes 1.37.0, l’API a accepté les manifests en dry-run. Les cinq namespaces étaient actifs, les cinq Deployments étaient disponibles et les Services du parcours avaient des endpoints prêts. La commande envoyée via le frontend en port-forward a renvoyé HTTP 201. Le stock de `item3` est passé de 200 à 198. Les endpoints `/healthz` et `/metrics` répondaient aussi via Nginx.
+
+Le premier essai avec `minikube image build` avait laissé deux images absentes du nœud. Les Pods frontend et commandes étaient en `ImagePullBackOff`. La construction Docker suivie de l’import et de la vérification des tags a résolu ces deux erreurs.

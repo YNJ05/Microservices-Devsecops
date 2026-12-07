@@ -1,0 +1,19 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: cartops-local
+  namespace: argocd
+spec:
+  sourceRepos:
+    - git@github.com:YNJ05/microservices-devsecops-observability.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: app
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+  namespaceResourceWhitelist:
+    - group: apps
+      kind: Deployment
+    - group: ""
+      kind: Service

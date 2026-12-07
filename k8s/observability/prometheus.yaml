@@ -1,0 +1,176 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: prometheus
+  namespace: monitoring
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: prometheus-discovery
+  namespace: app
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: prometheus-discovery
+  namespace: app
+subjects:
+  - kind: ServiceAccount
+    name: prometheus
+    namespace: monitoring
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: prometheus-discovery
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: monitoring
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 10s
+      scrape_timeout: 5s
+      evaluation_interval: 10s
+    rule_files:
+      - /etc/prometheus/cartops.rules.yml
+    alerting:
+      alertmanagers:
+        - static_configs:
+            - targets: [alertmanager.monitoring.svc.cluster.local:9093]
+    scrape_configs:
+      - job_name: cartops
+        metrics_path: /metrics
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: [app]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_container_port_name]
+            regex: http
+            action: keep
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+            regex: "true"
+            action: keep
+          - source_labels: [__meta_kubernetes_pod_phase]
+            regex: Running
+            action: keep
+          - source_labels: [__meta_kubernetes_namespace]
+            target_label: namespace
+          - source_labels: [__meta_kubernetes_pod_name]
+            target_label: pod
+          - source_labels: [__meta_kubernetes_pod_label_app]
+            target_label: app
+  cartops.rules.yml: |
+    groups:
+      - name: cartops-orders
+        rules:
+          - record: cartops:order_eligible_requests:rate5m
+            expr: |
+              sum(rate(http_requests_total{service="api-gateway",method="POST",route="/api/orders*",status_code!~"4.."}[5m]))
+              or vector(0)
+          - record: cartops:order_eligible_requests:increase5m
+            expr: |
+              sum(increase(http_requests_total{service="api-gateway",method="POST",route="/api/orders*",status_code!~"4.."}[5m]))
+              or vector(0)
+          - record: cartops:order_success:ratio5m
+            expr: |
+              (sum(rate(http_requests_total{service="api-gateway",method="POST",route="/api/orders*",status_code="201"}[5m])) or vector(0))
+              / cartops:order_eligible_requests:rate5m
+              and on() (cartops:order_eligible_requests:rate5m > 0)
+          - record: cartops:order_server_errors:ratio5m
+            expr: |
+              (sum(rate(http_requests_total{service="api-gateway",method="POST",route="/api/orders*",status_code=~"5.."}[5m])) or vector(0))
+              / cartops:order_eligible_requests:rate5m
+              and on() (cartops:order_eligible_requests:rate5m > 0)
+          - alert: CartOpsOrderServerErrors
+            expr: |
+              (cartops:order_server_errors:ratio5m > 0.01)
+              and on() (cartops:order_eligible_requests:increase5m >= 20)
+            for: 2m
+            labels:
+              severity: warning
+              service: order-service
+            annotations:
+              summary: Le taux de réponses 5xx du parcours de commande dépasse 1 %.
+              description: Vérifier les erreurs de la Gateway et les traces du service de commandes.
+      - name: cartops-availability
+        rules:
+          - alert: CartOpsInventoryUnavailable
+            expr: absent(up{job="cartops",namespace="app",app="inventory-service"} == 1)
+            for: 30s
+            labels:
+              severity: critical
+              service: inventory-service
+            annotations:
+              summary: Aucune cible Prometheus du service de stock ne répond.
+              description: Vérifier les Pods, les EndpointSlices et le flux de réservation du stock.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+  namespace: monitoring
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: prometheus
+  template:
+    metadata:
+      labels:
+        app: prometheus
+    spec:
+      serviceAccountName: prometheus
+      securityContext:
+        fsGroup: 65534
+      containers:
+        - name: prometheus
+          image: prom/prometheus:v3.16.0
+          args:
+            - --config.file=/etc/prometheus/prometheus.yml
+            - --storage.tsdb.path=/prometheus
+            - --storage.tsdb.retention.time=1d
+          ports:
+            - name: http
+              containerPort: 9090
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: http
+          resources:
+            requests: {cpu: 50m, memory: 96Mi}
+            limits: {memory: 384Mi}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/prometheus
+              readOnly: true
+            - name: data
+              mountPath: /prometheus
+      volumes:
+        - name: config
+          configMap:
+            name: prometheus-config
+        - name: data
+          emptyDir:
+            sizeLimit: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus
+  namespace: monitoring
+spec:
+  selector:
+    app: prometheus
+  ports:
+    - name: http
+      port: 9090
+      targetPort: http

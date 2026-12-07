@@ -1,81 +1,66 @@
-# Partie 6 : DevSecOps Avancé, Sécurité Cloud-Native & Valorisation Carrière / CV
-**Référence :** Synthèse comparative des exigences industrielles SRE / DevSecOps vs. Chapitre 3 du Rapport INPT (Perspectives d'évolution, Page 36).
+# 06 — Durcissement DevSecOps et preuves
 
----
+## Images et Pods applicatifs
 
-## 1. Ce qu'il faut faire d'après le rapport INPT (Analyse des Limites)
+- Les images de base Node.js 24 et Nginx sont épinglées par digest. Les builds appliquent les mises à jour Alpine disponibles. Jenkins peut vérifier le contenu produit avant sa promotion par digest.
+- Les backends utilisent npm pour installer les dépendances verrouillées pendant le build. Le runtime lance Node directement. npm et npx sont retirés du système de fichiers du runtime.
+- Nginx tourne en UID/GID `101` et écoute dans le conteneur sur `8080`. L’accès Compose reste sur `localhost:4000` et le Service Kubernetes frontend écoute sur `80`. Le PID et les fichiers temporaires Nginx sont écrits dans un volume `/tmp` dédié sous Kubernetes.
+- Les cinq Pods de `app` utilisent des UID non root, `RuntimeDefault`, une racine en lecture seule, aucune capacité Linux supplémentaire et aucun montage automatique de jeton Kubernetes. Le namespace applique Pod Security `restricted:v1.37`. [Pod Security Standards](https://kubernetes.io/docs/concepts/security/pod-security-standards/)
 
-Le rapport de l'INPT réussit brillamment l'implémentation de la chaîne GitOps (Azure DevOps + Argo CD) et de la stack d'observabilité (PLG + Jaeger). Cependant, le Chapitre 3 (*Conclusion et Perspectives*, Page 36) pointe lui-même plusieurs axes d'amélioration critiques qui distinguent un projet de laboratoire académique d'une plateforme de production d'entreprise :
-1. **Absence d'audit de sécurité automatisé :** Aucune vérification des vulnérabilités (CVEs) dans les images de base `node:latest` ni dans les packages npm tiers.
-2. **Exécution des conteneurs en root :** Les conteneurs du rapport s'exécutent avec l'UID 0 (root), présentant un risque d'évasion de conteneur (*container breakout*).
-3. **Absence de politiques d'admission (Policy-as-Code) :** Rien n'empêche un développeur de déployer un pod sans limites de ressources CPU/RAM, ce qui peut paralyser le nœud (*Noisy Neighbor problem*).
-4. **Gestion des secrets en clair :** Utilisation de variables d'environnement en texte brut pour les tokens et secrets dans les manifestes K8s.
-5. **Absence de tests de charge automatisés :** Le trafic dans le rapport est généré manuellement par des clics dans l'UI ou des boucles curl simples.
+Reconstruis les images avant de déployer les nouveaux manifests. Les tags locaux `devsecops/…:v1.1.0` permettent de distinguer cette version des images des étapes précédentes. Pour charger les images, suis [l’étape 02](02_KUBERNETES_ET_NAMESPACES.md).
 
----
+## Vérifier les contrôles
 
-## 2. Ce que nous allons faire qui matche notre démarche
+| Contrôle | Preuve dans le lab |
+| --- | --- |
+| Audit des dépendances | Exécuter `npm audit --omit=dev --audit-level=high` sur chacun des quatre backends |
+| Scan des images | Vérifier les cinq images avec le seuil `HIGH,CRITICAL` de Trivy. Le gate [Jenkins](../Jenkinsfile) empêche la publication si Trivy échoue |
+| Admission | Demander un dry-run serveur d’un Pod non conforme et vérifier le rejet Pod Security |
+| Runtime | Vérifier les UID, l’absence de jeton, la racine en lecture seule, les capacités effectives et le filtre seccomp des cinq Pods |
+| Déploiement | Rejouer la commande en Compose puis en Kubernetes. La [recette de l’étape 03](03_GITOPS_CICD_ARGO_CD.md#résultats-du-lab) couvre la promotion et le retour au digest précédent |
 
-Nous apportons un ensemble d'outils et de scripts concrets pour transformer ce projet en vitrine d'ingénierie logicielle d'élite :
+Exemple de demande d’admission destinée à être rejetée. Elle ne crée aucun Pod.
 
-### A. Pipeline de Sécurité Shift-Left (Scan Trivy & Audit)
-* Script automatisé `scripts/security-scan.sh` :
-  ```bash
-  #!/usr/bin/env bash
-  set -euo pipefail
-  echo "🔍 [1/3] Audit des dépendances applicatives npm..."
-  npm audit --production
+```bash
+kubectl --context=minikube -n app run cartops-admission-check \
+  --image=devsecops/user-service:v1.1.0 --dry-run=server
+```
 
-  echo "🛡️ [2/3] Analyse statique des Dockerfiles (Hadolint)..."
-  hadolint api-gateway/Dockerfile order-service/Dockerfile
+## Tester les règles réseau avec Calico
 
-  echo "🚨 [3/3] Scan des vulnérabilités d'image conteneur (Trivy)..."
-  trivy image --severity HIGH,CRITICAL --exit-code 1 api-gateway:local
-  ```
+Le [manifeste réseau](../k8s/security/network-policies.yaml) est une étape explicite pour les clusters avec un CNI qui applique les NetworkPolicies. Utilise un profil dédié quand le profil initial de Minikube tourne avec le CNI bridge. [NetworkPolicy dans Minikube](https://minikube.sigs.k8s.io/docs/handbook/network_policy/)
 
-### B. Admission Control avec Kyverno (Policy-as-Code)
-* Manifeste `k8s/security/kyverno-cluster-policies.yaml` :
-  * **Règle 1 :** Rejet obligatoire de tout déploiement contenant le tag d'image `:latest`.
-  * **Règle 2 :** Obligation stricte de déclarer `readinessProbe` et `livenessProbe` sur tous les pods de `sre-lab`.
-  * **Règle 3 :** Imposition du drapeau `runAsNonRoot: true`.
+```bash
+minikube start -p cartops-calico --driver=docker --container-runtime=docker --cni=calico
+kubectl --context=cartops-calico -n kube-system rollout status daemonset/calico-node
+```
 
-### C. Test de Charge Haute Performance avec K6
-* Script de tir de charge `scripts/load-test-k6.js` simulant 100 utilisateurs virtuels concurrents générant du trafic e-commerce aléatoire pour valider les dashboards Grafana et tester la scalabilité du cluster.
+Construis et charge les images `v1.1.0` dans ce profil, puis déploie `k8s/`, Prometheus et Jaeger. Vérifie d’abord la connectivité de référence. Applique ensuite les règles.
 
----
+```bash
+kubectl --context=cartops-calico apply --dry-run=server -f k8s/security/network-policies.yaml
+kubectl --context=cartops-calico apply -f k8s/security/network-policies.yaml
+kubectl --context=cartops-calico -n app get networkpolicy
+```
 
-## 3. Ce que nous allons ajouter pour valoriser votre Carrière et votre CV
+Les règles refusent par défaut les entrées et sorties dans `app`. Elles autorisent le frontend vers la Gateway, la Gateway vers les trois backends, les commandes vers le stock, DNS, le scraping depuis Prometheus et l’envoi OTLP vers Jaeger. Le Service de la Gateway est interne. Les règles contrôlent les connexions et les ports, tandis que les routes HTTP conservent le comportement du lab.
 
-Ce projet est un atout décisif pour décrocher des postes prestigieux : **Ingénieur DevOps**, **Site Reliability Engineer (SRE)**, **Cloud Security Engineer** ou **Plateform Engineer**.
+Vérifie le parcours via Nginx, les quatre scrapes Prometheus, l’arrivée d’une trace Jaeger et le refus d’une connexion directe d’un Pod de test vers la Gateway. Pour isoler l’effet de la politique, utilise la même requête de santé depuis le même Pod avant et après l’application.
 
-### A. Comment pitcher ce projet sur votre CV
+## Résultats dans le lab
 
-Voici la formulation d'impact recommandée (formule Google XYZ : *Accomplished [X] as measured by [Y] by doing [Z]*) :
+| Contrôle | Résultat observé |
+| --- | --- |
+| Audit npm | Zéro détection `HIGH` ou `CRITICAL` sur chacun des quatre backends |
+| Scan des images | Avant la correction, Trivy listait 20 détections `HIGH` par backend dans la copie de `tar` fournie avec npm. Après retrait de npm du runtime, les cinq images ont passé le seuil avec zéro `HIGH` ou `CRITICAL` |
+| Admission et runtime | La création en dry-run du Pod non conforme a été rejetée. Les cinq déploiements du profil principal ont démarré avec les UID attendus, une racine en lecture seule, seccomp actif et aucun jeton API monté |
+| Politiques réseau | Dans le profil Calico de test, la requête directe du Pod témoin vers la Gateway fonctionnait avant les règles et a expiré après leur application. Une commande légitime, les quatre scrapes Prometheus et la trace Jaeger ont réussi avec les règles actives |
+| Recette métier | HTTP 201 et stock de `item3` de 200 à 198 sous Docker Compose, sous Minikube avec Pod Security et dans le profil Calico |
 
-> **Projet : Plateforme E-Commerce Cloud-Native : Automatisation GitOps, Observabilité SRE Complète & Sécurité DevSecOps**
-> * **Architecture & Orchestration :** Conception et découpage d'une architecture microservices résiliente (5 services) orchestrée sur Kubernetes avec isolation réseau stricte par Namespaces et CoreDNS FQDN.
-> * **Boucle GitOps & CI/CD :** Implémentation d'un pipeline d'intégration continue automatisé (Azure DevOps / GitHub Actions) avec build immuable `Build.BuildId`, mise à jour automatique des manifestes Git via script shell et déploiement continu pull-based via **Argo CD** (politiques *selfHeal* et *auto-prune* anti-drift).
-> * **Observabilité Totale (Les 3 Piliers) :** Déploiement de la stack **PLG** (Prometheus, Loki, Grafana) et traçage distribué **Jaeger** via Helm. Instrumentation applicative fine via **OpenTelemetry** et **prom-client** pour les métriques de latence, trafic, saturation et compteurs métier.
-> * **SRE & Proactive Alerting :** Création d'alertes Prometheus/Alertmanager multi-critères avec corrélation directe vers un webhook **Slack** (`#all-monitoring`). Validation par scénarios de Chaos Engineering (simulation de panne et restauration automatique avec calcul du MTTR).
-> * **DevSecOps Hardening :** Sécurisation de la supply chain logicielle : conteneurs non-root (UID 1000), scanning de vulnérabilités CVE via **Trivy**, et politiques d'admission Kubernetes **Kyverno**.
+Le profil principal porte le durcissement des Pods. La preuve d’application des NetworkPolicies vient du profil Calico jetable.
 
----
+## Continuer vers Azure
 
-### B. Mots-clés stratégiques pour passer les filtres ATS (Applicant Tracking System)
-`Kubernetes (K8s)`, `Docker`, `GitOps`, `Argo CD`, `Prometheus`, `Grafana`, `Loki`, `Promtail`, `Jaeger`, `OpenTelemetry (OTel)`, `Alertmanager`, `Azure DevOps`, `GitHub Actions`, `DevSecOps`, `Trivy`, `Site Reliability Engineering (SRE)`, `SLI/SLO`, `MTTR/MTTD`, `Microservices Node.js`, `Linux`, `Bash Scripting`.
+Le contrôle de publication par digest est déjà dans Jenkins. La protection de branche et les identités de publication sont à configurer pour le dépôt de livraison. Toute dérogation doit garder une justification et une expiration. Les étapes [09 — Jenkins et ACR](09_JENKINS_ACR.md) et [10 — Argo CD sur AKS](10_ARGOCD_AKS.md) détaillent ces contrôles dans Azure.
 
----
-
-### C. Réponses modèles aux questions pièges des recruteurs techniques
-
-#### Question 1 : *"Pourquoi avoir choisi une approche GitOps Pull-based (Argo CD) plutôt qu'un déploiement Push-based classique depuis le pipeline CI ?"*
-> **Réponse modèle :**
-> *"L'approche push-based traditionnelle oblige à exposer les clés d'accès administrateur du cluster Kubernetes (kubeconfig) à l'intérieur du runner CI, créant un risque de sécurité majeur en cas de compromission du pipeline. Avec Argo CD (pull-based), l'opérateur s'exécute à l'intérieur du cluster et interroge Git comme unique source de vérité. Le cluster n'a besoin d'aucun port entrant ouvert vers la CI. De plus, Argo CD surveille en continu le 'Configuration Drift' : si un administrateur modifie manuellement un pod via kubectl, Argo CD détecte la divergence et restaure immédiatement la configuration Git grâce à son moteur de self-healing."*
-
-#### Question 2 : *"Dans votre stack d'observabilité, pourquoi avoir utilisé Loki plutôt qu'une stack Elasticsearch / Logstash / Kibana (ELK) ?"*
-> **Réponse modèle :**
-> *"Dans notre cluster, la stack ELK aurait été excessivement lourde en consommation mémoire et CPU car Elasticsearch indexe l'intégralité du texte des logs. Grafana Loki adopte la philosophie de Prometheus : il n'indexe que les métadonnées et labels Kubernetes (namespace, pod, container). Le contenu brut du log est compressé et stocké dans des chunks. Cela réduit l'empreinte mémoire de plus de 80%, simplifie grandement l'exploitation opérationnelle avec Promtail, et permet d'utiliser Grafana comme interface unique pour croiser directement métriques PromQL, logs LogQL et traces Jaeger."*
-
-#### Question 3 : *"Comment avez-vous résolu le problème des pods qui ne mettaient pas à jour leur instrumentation après un nouveau déploiement ?"*
-> **Réponse modèle :**
-> *"C'est un piège classique rencontré lors des tests avec le tag `:latest`. Kubernetes applique une politique `imagePullPolicy: IfNotPresent` par défaut si le tag n'est pas strict. Le nœud local conservait donc la couche d'image sans le hook OpenTelemetry `tracing.js`. Nous avons éliminé ce problème à la racine en bannissant `:latest` et en intégrant dans la CI un taggage dynamique et immuable basé sur `Build.BuildId`. Chaque déploiement force ainsi Kubernetes à instancier exactement la version validée par le pipeline."*
+Les SBOM, la signature, la vérification à l’admission et les tests de charge sont des extensions. Pour présenter le projet, conserve les résultats mesurés avec leur périmètre de lab et la méthode utilisée.

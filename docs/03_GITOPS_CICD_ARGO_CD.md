@@ -1,107 +1,47 @@
-# Partie 3 : Boucle GitOps (CI/CD Automatisée) avec Jenkins, Azure DevOps & Argo CD
-**Référence Rapport INPT :** Chapitre 2 — Sections 2.2.3 et 2.3 (Pages 22 à 27, Listings 2.3 & 2.4, Figures 2.9 & 2.10)
+# 03 — Jenkins et Argo CD en local
 
----
+## Installer et tester la CI
 
-## 1. Ce qu'il faut faire d'après le rapport INPT
+Le [pipeline local](../Jenkinsfile) est prévu pour un agent Linux avec Bash, Git, npm, Docker et Trivy. Dans Jenkins, crée un job Multibranch Pipeline qui lit ce dépôt. Installe Pipeline, Declarative Pipeline, Git, Credentials Binding, AnsiColor, Timestamper et Workspace Cleanup. Lance d’abord un build sans credentials de publication.
 
-### A. Philosophie de la Boucle GitOps (Section 2.2.3, Page 22)
-* L'objectif est de concevoir un flux de travail continu où toute modification de code applicatif déclenche automatiquement :
-  1. La compilation et le packaging sous forme d'image Docker.
-  2. Le push vers un registre de conteneurs (Docker Hub / Registre privé).
-  3. La mise à jour automatisée de la déclaration d'infrastructure (les manifestes Git).
-  4. La synchronisation automatique par l'opérateur GitOps (Argo CD) sur le cluster Kubernetes.
+| Exécution | Paramètres | Résultat attendu |
+| --- | --- | --- |
+| Validation | `SERVICE_NAME=api-gateway`, `RUN_TRIVY_SCAN=true`, `PUSH_IMAGE=false`, `UPDATE_GITOPS=false` | Audit npm, construction et scan local |
+| Publication | `PUSH_IMAGE=true`, `RUN_TRIVY_SCAN=true`, depuis le job `main` | Push Docker Hub via `dockerhub-id` et récupération du digest |
+| Promotion | `UPDATE_GITOPS=true` avec publication et scan activés | Préparation d’une branche de revue via `gitops-github-id` |
 
-### B. Pipeline d'Intégration Continue (CI) du Rapport (Listing 2.3, Page 23)
-* Un pipeline orchestré avec deux étapes séquentielles obligatoires :
-  1. **Stage `Build` :**
-     * Tâche Docker pour builder et pusher l'image avec un tag unique basé sur l'identifiant de build (`BUILD_NUMBER` / `Build.BuildId`) pour éliminer le piège du cache `:latest`.
-  2. **Stage `Update` :**
-     * Exécution d'un script shell automatisé mettant à jour le tag d'image dans les manifestes Kubernetes déclaratifs (`k8s/`).
+Pour publier, adapte `DOCKER_USER` si tu utilises une autre organisation Docker Hub, puis ajoute un jeton limité au registre de test. Le pipeline exige le job Multibranch de `main` et un scan Trivy pour toute publication. En cas d’échec du scan, conserve le rapport, corrige la dépendance ou l’image de base, puis relance Jenkins.
 
-### C. Script d'automatisation des manifestes `UpdateK8sManifests.sh` (Listing 2.4, Page 24)
-* Automatise la transition CI vers GitOps :
-  * Modification dynamique du tag d'image dans le manifeste Kubernetes cible (`k8s/<service-name>-deployment.yaml`) grâce à une commande `sed` :
-    ```bash
-    sed -i "s|image: .*|image: $IMAGE_NAME:$IMAGE_TAG|g" "$MANIFEST_FILE"
-    ```
-  * `git add`, `git commit` et `git push` pour faire remonter le changement vers la branche `main`.
+## Préparer la promotion
 
-### D. Déploiement Continu (CD) GitOps avec Argo CD (Section 2.3, Page 26)
-* **Installation d'Argo CD :** Déployé dans son namespace isolé `argocd`.
-* **Configuration de l'entité `Application` Argo CD (Figure 2.10) :**
-  * **Source :** Dépôt Git et chemin pointant vers le dossier des manifestes (`k8s`).
-  * **Destination :** Cluster local (`https://kubernetes.default.svc`) et namespace applicatif (`app`).
-  * **Sync Policy :** `Automated` avec `selfHeal: true` et `prune: true`.
+Après le push, Jenkins lit le digest publié pour chaque image. Le [script de promotion](../scripts/update-k8s-manifests.sh) reçoit des paires service et référence `registre/namespace/service@sha256:…`. Il vérifie les noms, les digests, les doublons et les manifests de tout le lot avant d’écrire. Il modifie uniquement la valeur `image:` des conteneurs ciblés.
 
----
+Le pipeline compare le commit construit à la tête de `main` sur `origin`. Il pousse ensuite son commit sur `gitops/<tag>-<service>`. Ouvre une pull request depuis cette branche et vérifie les digests dans le diff. La fusion repasse ensuite par les protections habituelles de `main`.
 
-## 2. Ce que nous faisons qui matche notre démarche : Pipeline Jenkins
+## Amorcer Argo CD
 
-Nous implémentons la CI avec **Jenkins** via un fichier déclaratif `Jenkinsfile` à la racine du dépôt :
+1. Installe Argo CD dans le namespace `argocd` du cluster Minikube avec un chart ou un manifeste de version épinglée. Vérifie le contexte Kubernetes avant l’installation. [Installation Argo CD](https://argo-cd.readthedocs.io/en/stable/operator-manual/installation/)
+2. Vérifie `repoURL` et `targetRevision` dans [l’application locale](../k8s/argocd/application.yaml). Le [projet cartops-local](../k8s/argocd/project.yaml) doit autoriser exactement cette URL. Il limite la destination au namespace `app` du cluster local et autorise les types Namespace, Deployment et Service utilisés par les manifests. Pour un dépôt privé, configure un accès en lecture limité au dépôt et vérifie la clé d’hôte si tu utilises SSH. [Dépôts privés Argo CD](https://argo-cd.readthedocs.io/en/stable/user-guide/private-repositories/)
+3. Pousse une branche ou fusionne une PR qui rend toutes les images nécessaires accessibles au cluster. Pour un registre privé, configure l’accès au pull. À partir de ce point, laisse Argo CD gérer les ressources de l’application locale.
+4. Applique la définition de l’Application et vérifie la révision, puis rejoue la recette métier.
 
-### A. Architecture du Pipeline Jenkins (`Jenkinsfile`)
-```groovy
-pipeline {
-    agent any
-
-    environment {
-        DOCKER_REGISTRY = 'docker.io'
-        DOCKER_USER     = 'ynj05'
-        IMAGE_TAG       = "v1.0.${env.BUILD_NUMBER}"
-        APP_NAMESPACE   = 'app'
-    }
-
-    stages {
-        stage('📥 Checkout Source Code') {
-            steps {
-                checkout scm
-            }
-        }
-
-        stage('🔍 DevSecOps : Audit Statique (SAST / SCA)') {
-            steps {
-                // Audit des dépendances npm
-                sh '(cd api-gateway && npm audit --audit-level=high || true)'
-            }
-        }
-
-        stage('🔨 Docker Build') {
-            steps {
-                // Construction avec tag immuable v1.0.${BUILD_NUMBER}
-                sh "docker build -t ${DOCKER_USER}/api-gateway:${IMAGE_TAG} ./api-gateway"
-            }
-        }
-
-        stage('🛡️ DevSecOps Security Gate : Trivy Container Scan') {
-            steps {
-                // Scan des failles CVE avec Trivy
-                sh "trivy image --severity HIGH,CRITICAL ${DOCKER_USER}/api-gateway:${IMAGE_TAG}"
-            }
-        }
-
-        stage('🔄 Update GitOps Manifests (Argo CD Sync)') {
-            steps {
-                // Mise à jour de k8s/ et commit Git
-                sh "./scripts/update-k8s-manifests.sh api-gateway ${DOCKER_USER} ${IMAGE_TAG}"
-            }
-        }
-    }
-}
+```bash
+kubectl --context=minikube apply -f k8s/argocd/project.yaml
+kubectl --context=minikube apply -f k8s/argocd/application.yaml
+kubectl --context=minikube -n argocd get application microservices-app
+kubectl --context=minikube -n argocd describe application microservices-app
 ```
 
-### B. Script de mise à jour des manifestes (`scripts/update-k8s-manifests.sh`)
-* Conforme au **Listing 2.4** du rapport.
-* Supporte la mise à jour d'un service individuel ou de tous les microservices (`all`).
-* Committe et pousse automatiquement les changements vers le dépôt GitHub pour déclencher la réconciliation Argo CD.
+Vérifie `Synced` et `Healthy` pour le SHA de la fusion, puis l’image du Pod réellement démarré. Après une promotion de test, utilise une PR de revert pour revenir au digest précédent. `selfHeal` rétablit les écarts sur les ressources gérées. `prune` supprime les ressources retirées de Git et demande une revue attentive du diff. [Synchronisation automatique Argo CD](https://argo-cd.readthedocs.io/en/stable/user-guide/auto_sync/)
 
----
+## Résultats du lab
 
-## 3. Ce que nous ajoutons pour améliorer le projet (Valeur Carrière / DevSecOps)
+- **Jenkins 2.580.3** a construit le frontend. Pour l’API Gateway, `npm audit` et le build Docker ont réussi. Un job sans contexte Multibranch `main` a été refusé avant la publication.
+- **Trivy 0.76.2** a bloqué le premier build du frontend sur 13 détections `HIGH` dans les paquets Alpine. Après ajout de `apk upgrade --no-cache` dans le Dockerfile du frontend, le même scan Jenkins a relevé zéro détection `HIGH` ou `CRITICAL`.
+- **Promotion Git** testée sur un dépôt local. Un lot invalide a été rejeté avant toute modification. Un lot valide a créé une branche de revue et `main` a conservé sa révision jusqu’à la fusion.
+- **Argo CD Core 3.6.4** a synchronisé le digest initial du frontend, puis le nouveau digest après fusion du lot de test dans `main`. La branche de revue seule a laissé le digest initial en service. Après un changement manuel, `selfHeal` a ramené le frontend à une réplique. Le revert Git a restauré le digest initial. Les trois révisions ont atteint `Synced` et `Healthy`, avec vérification du digest dans le Pod.
+- **Recette métier après rollback** réussie via Nginx. La commande a renvoyé HTTP 201 et le stock `item3` est passé de 198 à 196.
 
-| Amélioration | Pourquoi c'est supérieur au rapport | Impact Recruteur / Entreprise |
-| :--- | :--- | :--- |
-| **Pipeline Jenkins as Code (`Jenkinsfile`)** | Le rapport utilise Azure DevOps. Jenkins reste l'outil d'orchestration CI le plus répandu en entreprise et sur site (On-Premise / Hybrid Cloud). | **Standard Industriel :** Maîtrise des pipelines déclaratifs Groovy très recherchée sur le marché. |
-| **Security Gate Automatisée (Trivy Scan)** | Le rapport build et push aveuglément. Nous insérons un scan de vulnérabilités `trivy image --severity HIGH,CRITICAL` dans la CI avant validation du commit GitOps. | **Sécurité Shift-Left :** Conforme aux normes DevSecOps bancaires (ISO/IEC 27001 et PCI-DSS). |
-| **Argo CD `selfHeal` & `prune`** | Le rapport active seulement `automated`. Avec `selfHeal: true`, si quelqu'un modifie manuellement un pod via `kubectl edit`, Argo CD rétablit automatiquement l'état Git en moins de 10 secondes. | **Gouvernance & Conformité :** Éradication totale du "Configuration Drift" (dérive de configuration non tracée). |
-| **Gestion des Secrets SSH pour Dépôt Privé** | Le rapport utilise un Personal Access Token. Nous utilisons une clé SSH Ed25519 montée dans un secret Kubernetes nativement reconnu par Argo CD. | **Sécurité Défensive :** Chiffrement asymétrique sans risque d'expiration de token PAT. |
+Le test Argo CD a utilisé un dépôt et un registre internes au profil Minikube. La recette avec les credentials Docker Hub et GitHub reste à faire sur le job Multibranch du projet.
+
+Pour Azure, suis [Jenkins vers ACR](09_JENKINS_ACR.md) et [Argo CD sur AKS](10_ARGOCD_AKS.md).

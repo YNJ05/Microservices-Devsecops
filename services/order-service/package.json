@@ -1,0 +1,22 @@
+{
+  "name": "order-service",
+  "version": "1.0.0",
+  "description": "Order microservice for DevSecOps demo",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node -r ./tracing.js src/index.js",
+    "dev": "node --watch -r ./tracing.js src/index.js"
+  },
+  "dependencies": {
+    "@opentelemetry/api": "1.10.0",
+    "@opentelemetry/exporter-trace-otlp-proto": "0.302.0",
+    "@opentelemetry/instrumentation-express": "0.74.1",
+    "@opentelemetry/instrumentation-http": "0.302.0",
+    "@opentelemetry/instrumentation-undici": "0.36.1",
+    "@opentelemetry/sdk-node": "0.302.0",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "prom-client": "^15.1.3"
+  }
+}

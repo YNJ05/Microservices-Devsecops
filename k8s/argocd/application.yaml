@@ -6,7 +6,7 @@ metadata:
   finalizers:
     - resources-finalizer.argocd.argoproj.io
 spec:
-  project: default
+  project: cartops-local
   source:
     repoURL: git@github.com:YNJ05/microservices-devsecops-observability.git
     targetRevision: main

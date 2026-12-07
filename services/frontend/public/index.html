@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Microservices Application</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link
+    href="https://fonts.googleapis.com/css2?family=Ubuntu+Sans:wght@300;400;500;600;700&family=Ubuntu+Mono:wght@400;600&display=swap"
+    rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+
+  <!-- Navigation Bar (iOS / macOS Style Glass Header) -->
+  <header class="navbar">
+    <div class="nav-brand">
+      <div class="brand-badge">YNJ</div>
+      <div class="brand-text">
+        <h1 class="brand-title">YNJ Project</h1>
+        <span class="brand-subtitle">Microservices Application</span>
+      </div>
+    </div>
+
+    <!-- Cluster Status Capsules -->
+    <div class="cluster-capsules">
+      <div class="capsule" id="chipGateway" title="API Gateway :8000">
+        <span class="dot" id="dotGateway"></span>
+        <span class="capsule-label">Gateway</span>
+        <span class="capsule-sub font-mono" id="latencyGateway">--</span>
+      </div>
+      <div class="capsule" id="chipUsers" title="User Service :3003">
+        <span class="dot" id="dotUsers"></span>
+        <span class="capsule-label">Users</span>
+      </div>
+      <div class="capsule" id="chipOrders" title="Order Service :3001">
+        <span class="dot" id="dotOrders"></span>
+        <span class="capsule-label">Orders</span>
+      </div>
+      <div class="capsule" id="chipInventory" title="Inventory Service :3002">
+        <span class="dot" id="dotInventory"></span>
+        <span class="capsule-label">Inventory</span>
+      </div>
+      <button class="btn-pill btn-pill-subtle" id="btnRefreshHealth">Ping</button>
+    </div>
+  </header>
+
+  <main class="page-container">
+
+    <!-- ================================================================= -->
+    <!-- 1. QUICK ACTIONS (Report Figure 2.4 Interactive Lab Actions) -->
+    <!-- ================================================================= -->
+    <section class="ios-card">
+      <div class="card-header">
+        <div>
+          <h2 class="section-title">Quick Actions</h2>
+          <p class="section-desc">Direct microservice invocations through API Gateway (:8000) matching Section 2.1.</p>
+        </div>
+        <div class="pill-group">
+          <button class="btn-pill btn-pill-accent" id="btnQuickOrder">New Order</button>
+          <button class="btn-pill btn-pill-subtle" id="btnQuickInventory">Get Inventory</button>
+          <button class="btn-pill btn-pill-subtle" id="btnQuickUsers">Get Users</button>
+          <button class="btn-pill btn-pill-subtle" id="btnQuickHealthz">/healthz</button>
+          <button class="btn-pill btn-pill-subtle" id="btnQuickMetrics">/metrics</button>
+        </div>
+      </div>
+
+      <!-- Live Terminal / Console Box -->
+      <div class="terminal-card">
+        <div class="terminal-bar">
+          <span class="terminal-title">Response Output</span>
+          <button class="terminal-action" id="btnClearQuickLog">Clear</button>
+        </div>
+        <div class="terminal-body" id="quickActionLog">
+          <div class="empty">Ready. Click any action above to run requests.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================= -->
+    <!-- 2. TRAFFIC GENERATOR & LOAD SIMULATOR -->
+    <!-- ================================================================= -->
+    <section class="ios-card">
+      <div class="card-header">
+        <div>
+          <h2 class="section-title">Traffic Simulator</h2>
+          <p class="section-desc">Generate continuous HTTP requests to feed Prometheus metrics &amp; Jaeger traces.</p>
+        </div>
+        <div class="pill-group">
+          <button class="btn-pill btn-pill-primary" id="btnToggleTraffic">Start Traffic</button>
+          <button class="btn-pill btn-pill-subtle" id="btnBurst10">+10 Burst</button>
+          <button class="btn-pill btn-pill-subtle" id="btnBurst50">+50 Burst</button>
+          <button class="btn-pill btn-pill-subtle" id="btnResetStats">Reset</button>
+        </div>
+      </div>
+
+      <!-- Controls Row -->
+      <div class="controls-row">
+        <div class="control-item">
+          <label class="control-label">Traffic Scenario</label>
+          <select id="trafficScenario" class="ios-select">
+            <option value="mixed">Mixed Traffic (Users, Orders, Inventory)</option>
+            <option value="users">User Service (GET &amp; POST)</option>
+            <option value="inventory">Inventory Service (GET &amp; Checks)</option>
+            <option value="orders">Order Flow (Reserve &amp; Place Order)</option>
+          </select>
+        </div>
+
+        <div class="control-item slider-item">
+          <div class="slider-header">
+            <label class="control-label">Rate</label>
+            <span class="rate-badge font-mono" id="rateDisplay">5 req/sec</span>
+          </div>
+          <input type="range" id="rateSlider" min="1" max="30" value="5" class="ios-slider">
+        </div>
+      </div>
+
+      <!-- Stat Widgets Grid (Apple Widget Style) -->
+      <div class="widget-grid">
+        <div class="stat-widget">
+          <span class="widget-label">Total Sent</span>
+          <span class="widget-value font-mono" id="metricTotal">0</span>
+        </div>
+        <div class="stat-widget">
+          <span class="widget-label">Success (2xx)</span>
+          <span class="widget-value font-mono text-success" id="metricSuccess">0</span>
+        </div>
+        <div class="stat-widget">
+          <span class="widget-label">Errors</span>
+          <span class="widget-value font-mono text-danger" id="metricErrors">0</span>
+        </div>
+        <div class="stat-widget">
+          <span class="widget-label">Avg Latency</span>
+          <span class="widget-value font-mono" id="metricLatency">0 ms</span>
+        </div>
+        <div class="stat-widget">
+          <span class="widget-label">Gateway Routed</span>
+          <span class="widget-value font-mono" id="metricGatewayRouted">0 reqs</span>
+        </div>
+      </div>
+
+      <!-- Live Traffic Stream -->
+      <div class="terminal-card" style="margin-top: 14px;">
+        <div class="terminal-bar">
+          <span class="terminal-title">Live Stream Log</span>
+          <button class="terminal-action" id="btnClearTrafficLog">Clear</button>
+        </div>
+        <div class="terminal-body compact" id="trafficLog">
+          <div class="empty">Traffic simulator is idle. Click "Start Traffic" to begin streaming.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================= -->
+    <!-- 3. SERVICE EXPLORER (iOS Segmented Control) -->
+    <!-- ================================================================= -->
+    <section class="ios-card">
+      <div class="card-header">
+        <div>
+          <h2 class="section-title">Service Explorer</h2>
+          <p class="section-desc">Inspect, manage, and test each individual microservice.</p>
+        </div>
+      </div>
+
+      <!-- iOS Segmented Control -->
+      <div class="segmented-control">
+        <button class="segment-btn active" data-tab="tabUsers">Users</button>
+        <button class="segment-btn" data-tab="tabInventory">Inventory</button>
+        <button class="segment-btn" data-tab="tabOrders">Orders</button>
+        <button class="segment-btn" data-tab="tabE2E">Flow Test</button>
+        <button class="segment-btn" data-tab="tabCustom">Custom REST</button>
+      </div>
+
+      <!-- Tab 1: Users -->
+      <div class="tab-pane active" id="tabUsers">
+        <div class="two-col">
+          <div class="sub-card">
+            <div class="sub-card-header">
+              <h3 class="sub-title">Create User</h3>
+              <button class="btn-pill btn-pill-subtle btn-xs" id="btnRandomUser">Random</button>
+            </div>
+            <div class="field-group">
+              <label class="field-label">Name</label>
+              <input type="text" id="userName" value="David Miller" class="ios-input">
+            </div>
+            <div class="field-group">
+              <label class="field-label">Email</label>
+              <input type="email" id="userEmail" value="david@example.com" class="ios-input">
+            </div>
+            <div class="field-group">
+              <label class="field-label">Role</label>
+              <select id="userRole" class="ios-select">
+                <option value="USER">USER</option>
+                <option value="ADMIN">ADMIN</option>
+                <option value="DEVELOPER">DEVELOPER</option>
+              </select>
+            </div>
+            <button class="btn-pill btn-pill-accent" id="btnCreateUser" style="width: 100%; margin-top: 8px;">Create
+              User</button>
+            <div class="response-panel" id="resUser" style="display: none;"></div>
+          </div>
+
+          <div class="sub-card">
+            <div class="sub-card-header">
+              <h3 class="sub-title">User Directory</h3>
+              <button class="btn-pill btn-pill-subtle btn-xs" id="btnFetchUsers">Refresh</button>
+            </div>
+            <div class="item-list-container" id="usersListContainer">
+              <div class="empty">Loading users...</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2: Inventory -->
+      <div class="tab-pane" id="tabInventory">
+        <div class="two-col">
+          <div class="sub-card">
+            <div class="sub-card-header">
+              <h3 class="sub-title">Stock Levels</h3>
+              <button class="btn-pill btn-pill-subtle btn-xs" id="btnFetchInventory">Refresh</button>
+            </div>
+            <div class="item-list-container" id="inventoryContainer">
+              <div class="empty">Loading inventory...</div>
+            </div>
+          </div>
+
+          <div class="sub-card">
+            <div class="sub-card-header">
+              <h3 class="sub-title">Restock Item</h3>
+            </div>
+            <div class="field-group">
+              <label class="field-label">Select Item</label>
+              <select id="restockItemSelect" class="ios-select"></select>
+            </div>
+            <div class="field-group">
+              <label class="field-label">Quantity</label>
+              <input type="number" id="restockQty" value="10" min="1" class="ios-input font-mono">
+            </div>
+            <button class="btn-pill btn-pill-accent" id="btnRestock"
+              style="width: 100%; margin-top: 8px;">Restock</button>
+            <div class="response-panel" id="resRestock" style="display: none;"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 3: Orders -->
+      <div class="tab-pane" id="tabOrders">
+        <div class="two-col">
+          <div class="sub-card">
+            <div class="sub-card-header">
+              <h3 class="sub-title">Place Order</h3>
+            </div>
+            <div class="field-group">
+              <label class="field-label">Customer Email</label>
+              <input type="email" id="orderEmail" value="alice@example.com" class="ios-input">
+            </div>
+            <div class="field-group">
+              <label class="field-label">Item</label>
+              <select id="orderItemSelect" class="ios-select"></select>
+            </div>
+            <div class="field-group">
+              <label class="field-label">Quantity</label>
+              <input type="number" id="orderItemQty" value="1" min="1" class="ios-input font-mono">
+            </div>
+            <button class="btn-pill btn-pill-accent" id="btnSubmitOrder" style="width: 100%; margin-top: 8px;">Submit
+              Order</button>
+            <div class="response-panel" id="resOrder" style="display: none;"></div>
+          </div>
+
+          <div class="sub-card">
+            <div class="sub-card-header">
+              <h3 class="sub-title">Order History</h3>
+              <button class="btn-pill btn-pill-subtle btn-xs" id="btnFetchOrders">Refresh</button>
+            </div>
+            <div class="item-list-container" id="ordersListContainer">
+              <div class="empty">No orders placed yet.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 4: E2E Flow Test -->
+      <div class="tab-pane" id="tabE2E">
+        <div class="sub-card">
+          <div class="sub-card-header">
+            <div>
+              <h3 class="sub-title">Cross-Service Integration Verification</h3>
+              <p class="section-desc">Automated sequence: Gateway ➔ User ➔ Inventory ➔ Order (with Stock Deduction) ➔
+                Verify.</p>
+            </div>
+            <button class="btn-pill btn-pill-primary" id="btnRunE2E">Run Verification Flow</button>
+          </div>
+
+          <div class="flow-steps-grid">
+            <div class="flow-step" id="step1">
+              <span class="step-num font-mono">1</span>
+              <span class="step-title">Gateway Health</span>
+              <span class="step-badge" id="stepStatus1">WAITING</span>
+            </div>
+            <div class="flow-step" id="step2">
+              <span class="step-num font-mono">2</span>
+              <span class="step-title">Create User</span>
+              <span class="step-badge" id="stepStatus2">WAITING</span>
+            </div>
+            <div class="flow-step" id="step3">
+              <span class="step-num font-mono">3</span>
+              <span class="step-title">Check Inventory</span>
+              <span class="step-badge" id="stepStatus3">WAITING</span>
+            </div>
+            <div class="flow-step" id="step4">
+              <span class="step-num font-mono">4</span>
+              <span class="step-title">Place Order</span>
+              <span class="step-badge" id="stepStatus4">WAITING</span>
+            </div>
+            <div class="flow-step" id="step5">
+              <span class="step-num font-mono">5</span>
+              <span class="step-title">Verify Stock</span>
+              <span class="step-badge" id="stepStatus5">WAITING</span>
+            </div>
+            <div class="flow-step" id="step6">
+              <span class="step-num font-mono">6</span>
+              <span class="step-title">List Orders</span>
+              <span class="step-badge" id="stepStatus6">WAITING</span>
+            </div>
+          </div>
+
+          <div class="terminal-card" id="e2eConsole" style="display: none; margin-top: 14px;">
+            <div class="terminal-bar">
+              <span class="terminal-title">Execution Trace</span>
+              <button class="terminal-action" id="btnClearE2ELog">Clear</button>
+            </div>
+            <div class="terminal-body" id="e2eLogContent"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 5: Custom REST -->
+      <div class="tab-pane" id="tabCustom">
+        <div class="sub-card">
+          <div class="sub-card-header">
+            <h3 class="sub-title">Direct REST Invocation</h3>
+          </div>
+          <div class="custom-url-row">
+            <select id="customMethod" class="ios-select" style="width: 100px;">
+              <option value="GET">GET</option>
+              <option value="POST">POST</option>
+              <option value="DELETE">DELETE</option>
+            </select>
+            <input type="text" id="customUrl" value="/api/users" class="ios-input font-mono" style="flex: 1;">
+            <button class="btn-pill btn-pill-accent" id="btnSendCustom">Send</button>
+          </div>
+          <div class="two-col" style="margin-top: 12px;">
+            <div class="field-group">
+              <label class="field-label">Headers (Key: Value per line)</label>
+              <textarea id="customHeaders" class="ios-textarea font-mono"
+                rows="3">Content-Type: application/json</textarea>
+            </div>
+            <div class="field-group">
+              <label class="field-label">Body (JSON)</label>
+              <textarea id="customBody" class="ios-textarea font-mono" rows="3"
+                placeholder='{"name":"Test"}'></textarea>
+            </div>
+          </div>
+          <div class="response-panel" id="customRes" style="display: none; margin-top: 12px;"></div>
+        </div>
+      </div>
+
+    </section>
+
+  </main>
+
+  <!-- iOS Minimalist Footer -->
+  <footer class="footer">
+    <div class="footer-content">
+      <span>YNJ Project • Frontend (:4000) ➔ Gateway (:8000) ➔ Users (:3003) • Orders (:3001) • Inventory (:3002)</span>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+
+</html>

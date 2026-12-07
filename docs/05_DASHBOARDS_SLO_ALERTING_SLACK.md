@@ -1,99 +1,89 @@
-# Partie 5 : Tableaux de Bord SRE, Alerting Proactif & Notifications Slack
-**Référence Rapport INPT :** Chapitre 2 — Sections 2.3.2 et 2.4 (Pages 31 à 35, Figures 2.18 & 2.19)
+# 05 — Dashboards, SLO et alertes
 
----
+## Tableau de bord du parcours de commande
 
-## 1. Ce qu'il faut faire d'après le rapport INPT
+Le tableau de bord **Microservices Application · Parcours de commande** est provisionné dans le dossier **Microservices Application** de Grafana. Ouvre-le après le port-forward de `svc/grafana`. [Manifeste du dashboard](../k8s/observability/grafana-dashboard.yaml)
 
-### A. Conception du Dashboard Grafana SRE (Section 2.3.2, Figures 2.17 & 2.18)
-* **Objectif :** Unifier la supervision système et applicative sur un écran de contrôle unique.
-* **Panels indispensables :**
-  1. **Santé globale de l'infrastructure :** Utilisation CPU/Mémoire des nœuds du cluster via `node-exporter`.
-  2. **Trafic applicatif en direct (RPS) :**
-     ```promql
-     sum(rate(http_requests_total{namespace="sre-lab"}[1m])) by (service)
-     ```
-  3. **Distribution des codes HTTP :** Ratio des statuts `200 OK` par rapport aux erreurs `4xx` et `5xx`.
-  4. **Latence des requêtes :** Percentiles P50, P90 et P99 via les histogrammes Prometheus.
-  5. **Métriques métier e-commerce :** Volume des commandes passées (`orders_total`) et niveau des stocks restants.
+| Panneau | Ce qu’il mesure |
+| --- | --- |
+| Débit | Requêtes POST de commande par seconde, tous codes HTTP confondus |
+| Commandes réussies | Part des réponses HTTP 201 parmi les requêtes éligibles sur cinq minutes |
+| Latence p95 | 95e percentile estimé des réponses HTTP 201 de la Gateway sur cinq minutes |
+| Erreurs serveur | Part des réponses HTTP 5xx parmi les requêtes éligibles sur cinq minutes |
+| Commandes confirmées | Compteur du service métier depuis son dernier démarrage |
+| Stock | Quantité disponible par article |
+| Disponibilité du stock | Au moins une cible `inventory-service` répond au scrape Prometheus |
 
-### B. Configuration d'Alertmanager & Grafana Unified Alerting (Section 2.4, Pages 33-34)
-L'implémentation de la chaîne d'alerte se déroule en **4 étapes séquentielles précises** :
+## Objectifs du lab
 
-#### Étape 1 : Création de la Règle d'Alerte "Service Down"
-* **Source de données :** Prometheus
-* **Requête PromQL :**
-  ```promql
-  up{namespace="sre-lab"} < 1
-  ```
-* **Condition de déclenchement :** `WHEN last() OF B IS BELOW 1` (déclenchement dès qu'un service a une valeur `up` inférieure à 1).
-* **Évaluation & Anti-flapping :** Évaluée toutes les `1m` et doit rester active pendant `for: 1m` afin d'éviter les fausses alertes lors des redémarrages normaux de pods.
-* **Label obligatoire :** `severity = critical` (clé de voûte du routage d'alertes).
+- **Fiabilité.** Au moins **99 % de réponses HTTP 201** sur les POST de commande éligibles. Les réponses 4xx sont exclues du dénominateur.
+- **Latence.** Une **p95 inférieure à 500 ms** sur les commandes HTTP 201.
 
-#### Étape 2 : Création du Point de Contact (Contact Point)
-* **Intégration :** Slack (via *Incoming Webhook*).
-* **Configuration :** Création d'une application sur le workspace Slack, génération d'une URL de Webhook sécurisée dédiée au canal `#all-monitoring`.
-* **Validation :** Clic sur le bouton **"Test"** dans Grafana pour certifier la réception du ping de test sur Slack.
+Les panneaux utilisent une fenêtre de cinq minutes pour le lab. Les ratios restent sans valeur lorsque le débit éligible est nul. Lis le volume et la durée du test à côté des mesures. Un petit échantillon de recette ne démontre pas l’atteinte d’un SLO sur une longue période.
 
-#### Étape 3 : Création de la Politique de Notification (Notification Policy)
-* **Filtre (Matcher) :** `severity = critical`.
-* **Destination :** Point de contact Slack créé à l'étape 2.
-* **Logique :** *SI* alerte déclenchée *ET* `severity == critical` *ALORS* transmission immédiate sur Slack.
+## Installer et vérifier les règles
 
-#### Étape 4 : Validation par Simulation de Panne (Chaos Engineering)
-* **Crash volontaire de l'API Gateway :**
-  ```bash
-  kubectl scale deployment api-gateway -n sre-lab --replicas=0
-  ```
-* **Résultat observé (Figure 2.19) :**
-  * L'alerte passe à l'état `Pending` puis `Firing`.
-  * Un message d'alerte rouge apparaît sur le canal Slack `#all-monitoring` indiquant l'indisponibilité de l'API Gateway.
-* **Rétablissement du service :**
-  ```bash
-  kubectl scale deployment api-gateway -n sre-lab --replicas=1
-  ```
-  * Envoi automatique d'une notification verte `[RESOLVED]` sur Slack confirmant le retour à la normale.
+Prometheus évalue les règles toutes les dix secondes. Les alertes actives sont envoyées à l’Alertmanager interne, qui est disponible dans Grafana et sur son propre port-forward. [Règles Prometheus](../k8s/observability/prometheus.yaml) · [Alertmanager](../k8s/observability/alertmanager.yaml)
 
----
+| Règle | Déclenchement |
+| --- | --- |
+| `CartOpsInventoryUnavailable` | Aucune cible du stock à `UP` pendant 30 secondes. Couvre une cible en échec ou disparue |
+| `CartOpsOrderServerErrors` | Plus de 1 % de 5xx pendant deux minutes, avec au moins 20 demandes éligibles estimées sur cinq minutes |
 
-## 2. Ce que nous allons faire qui matche notre démarche
+Depuis la racine, remplace le contexte par celui de ton lab si nécessaire. Si Prometheus tourne déjà, attends la projection du nouveau fichier dans le Pod avant le rechargement.
 
-1. **Dashboard déclaratif prêt à importer (`dashboards/sre-ecommerce-dashboard.json`) :**
-   * Structure JSON standardisée intégrant les métriques précises exposées par notre code (`http_requests_total`, `orders_total`, `inventory_stock_level_total`).
-   * Importable en 1 commande ou provisionné automatiquement au démarrage de Grafana.
-2. **Alerte déclarative Kubernetes (`k8s/monitoring/alert-rules.yaml`) :**
-   * Formalisation sous forme de ressource Kubernetes `PrometheusRule` (spécification standard Prometheus Operator) :
-     ```yaml
-     apiVersion: monitoring.coreos.com/v1
-     kind: PrometheusRule
-     metadata:
-       name: sre-lab-alerts
-       namespace: monitoring
-       labels:
-         role: alert-rules
-     spec:
-       groups:
-         - name: sre-ecommerce.rules
-           rules:
-             - alert: ServiceDown
-               expr: up{namespace="sre-lab"} < 1
-               for: 1m
-               labels:
-                 severity: critical
-               annotations:
-                 summary: "Service K8s {{ $labels.instance }} injoignable"
-                 description: "Le microservice {{ $labels.service }} dans le namespace sre-lab est tombé depuis plus d'une minute."
-     ```
-3. **Script de démonstration de Chaos Engineering (`scripts/test-alert-slack.sh`) :**
-   * Script automatisé qui met à l'échelle un service à 0 réplique, temporise pendant la durée de confirmation d'Alertmanager, vérifie l'alerte et rétablit le service.
+```bash
+kubectl --context=minikube apply --dry-run=server -f k8s/observability/
+kubectl --context=minikube apply -f k8s/observability/
+kubectl --context=minikube -n monitoring rollout status deploy/grafana
+kubectl --context=minikube -n monitoring rollout status deploy/alertmanager
+kubectl --context=minikube -n monitoring exec deploy/prometheus -- \
+  promtool check config /etc/prometheus/prometheus.yml
+kubectl --context=minikube -n monitoring exec deploy/prometheus -- sh -c 'kill -HUP 1'
+```
 
----
+Dans des terminaux séparés, ouvre les interfaces nécessaires.
 
-## 3. Ce que nous allons ajouter pour améliorer le projet (Valeur Carrière / DevSecOps)
+```bash
+kubectl --context=minikube -n monitoring port-forward svc/grafana 3000:3000
+kubectl --context=minikube -n monitoring port-forward svc/prometheus 9090:9090
+kubectl --context=minikube -n monitoring port-forward svc/alertmanager 9093:9093
+kubectl --context=minikube -n app port-forward svc/frontend-svc 8080:80
+```
 
-| Amélioration | Pourquoi c'est supérieur au rapport | Impact Recruteur / Entreprise |
-| :--- | :--- | :--- |
-| **SLO / SLI formels & Error Budget Burn Rate** | Le rapport alerte uniquement quand un service est complètement mort (`up == 0`). En entreprise, on alerte quand le budget d'erreur se consume (ex: > 1% d'erreurs 5xx sur 15 min ou P95 > 250ms). | **Niveau Ingénieur SRE Senior :** Application exacte des principes du *Google SRE Book*. |
-| **Runbook / Playbook Links dans l'alerte Slack** | L'alerte Slack du rapport affiche juste le nom du pod. Nous ajoutons un lien cliquable `runbook_url: "https://wiki.company.com/sre/recovery-gateway"` directement dans le payload du webhook. | **SRE MTTR Reduction :** Permet à l'ingénieur d'astreinte de résoudre l'incident à 3h du matin en suivant la procédure documentée sans paniquer. |
-| **Inhibition d'alertes en cascade (Alert Inhibition)** | Si l'API Gateway tombe, inutile d'envoyer 50 alertes pour tous les services situés derrière elle. Nous configurons une règle d'inhibition dans Alertmanager pour supprimer les alertes dépendantes. | **Prévention de l'Alert Fatigue :** Évite que les canaux de communication de crise ne soient submergés de spam. |
-| **Multi-routing dynamique (Slack + PagerDuty)** | Routage différencié : `severity: warning` vers Slack `#monitoring-dev` en journée, `severity: critical` vers PagerDuty (appel vocal d'astreinte 24/7). | **Résilience Enterprise :** Modèle d'astreinte standard des entreprises de haute technologie. |
+Le récepteur `cartops-lab` permet de consulter les alertes actives dans Alertmanager. La livraison Slack ou e-mail demande une configuration de notification externe. Garde les secrets du canal hors Git. [Configuration Alertmanager](https://prometheus.io/docs/alerting/latest/configuration/)
+
+## Rejouer la panne de stock
+
+1. Utilise le profil de lab avec l’auto-sync Argo CD de test en pause. Note le nombre de répliques de `inventory-service` et réussis une commande de référence.
+2. Ramène `inventory-service` à zéro réplique. Vérifie le champ `.services.inventory.status` de `/gateway-health` et le code HTTP de la commande. `/gateway-health` peut renvoyer HTTP 200 alors que le stock est indisponible.
+3. Attends `Firing` dans Prometheus puis l’alerte active dans Alertmanager.
+4. Restaure le nombre de répliques initial, attends `Ready`, puis vérifie que l’alerte est résolue et rejoue [la recette de commande](01_ARCHITECTURE_ET_DOCKER_COMPOSE.md#rejouer-la-recette-métier). Le stock en mémoire repart de sa valeur initiale au redémarrage.
+
+Avec les port-forwards ci-dessus, les commandes suivantes exposent les états du test. Exécute les commandes de rétablissement après avoir observé l’alerte.
+
+```bash
+replicas=$(kubectl --context=minikube -n app get deploy inventory-service -o jsonpath='{.spec.replicas}')
+kubectl --context=minikube -n app scale deploy/inventory-service --replicas=0
+curl -fsS http://127.0.0.1:8080/gateway-health | jq '.services.inventory'
+curl -fsS http://127.0.0.1:9090/api/v1/alerts | jq '.data.alerts'
+curl -fsS http://127.0.0.1:9093/api/v2/alerts | jq 'map({labels, status})'
+
+kubectl --context=minikube -n app scale deploy/inventory-service --replicas="$replicas"
+kubectl --context=minikube -n app rollout status deploy/inventory-service
+```
+
+## Résultat dans Minikube
+
+Grafana a chargé les sept panneaux et les requêtes du SLI. Sur le petit échantillon avant la panne, le ratio observé était de 100 % et la p95 estimée était d’environ 24 ms.
+
+Des séries synthétiques passées à `promtool` ont confirmé l’exclusion des 4xx, l’absence de ratio sans trafic éligible et le seuil de volume de l’alerte 5xx.
+
+| Contrôle | Résultat |
+| --- | --- |
+| Stock arrêté | La Gateway indiquait `DOWN` et la commande renvoyait HTTP 503 |
+| Déclenchement | `CartOpsInventoryUnavailable` était `Firing` dans Prometheus et active dans Alertmanager 53 secondes après la mise à zéro des répliques |
+| Rétablissement | Après restauration de la réplique, le stock était `UP` et l’alerte résolue dans les deux outils au bout de 20 secondes |
+| Recette finale | HTTP 201 et stock de `item3` passé de 200 à 198 |
+
+Sur Azure, le parcours d’observabilité gérée est décrit dans [l’étape 11](11_OBSERVABILITE_AZURE.md).
