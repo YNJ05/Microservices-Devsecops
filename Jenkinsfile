@@ -16,6 +16,7 @@ pipeline {
     }
 
     parameters {
+        choice(name: 'TARGET_REGISTRY', choices: ['dockerhub', 'acr'], description: 'Registre de publication')
         choice(
             name: 'SERVICE_NAME',
             choices: ['api-gateway', 'order-service', 'inventory-service', 'user-service', 'frontend', 'all'],
@@ -29,7 +30,7 @@ pipeline {
         booleanParam(
             name: 'PUSH_IMAGE',
             defaultValue: false,
-            description: 'Publier les images sur Docker Hub avec le credential dockerhub-id'
+            description: 'Publier les images dans le registre sélectionné'
         )
         booleanParam(
             name: 'UPDATE_GITOPS',
@@ -53,6 +54,22 @@ pipeline {
                     }
                     def allServices = 'api-gateway order-service inventory-service user-service frontend'
                     env.SELECTED_SERVICES = params.SERVICE_NAME == 'all' ? allServices : params.SERVICE_NAME
+                    if (params.TARGET_REGISTRY == 'acr') {
+                        if (!(env.ACR_LOGIN_SERVER ==~ /[a-z0-9][a-z0-9-]{3,61}[a-z0-9]\.azurecr\.io/)) {
+                            error('Configurer ACR_LOGIN_SERVER dans l’environnement Jenkins.')
+                        }
+                        if (params.PUSH_IMAGE && params.SERVICE_NAME != 'all') {
+                            error('Une publication Azure requiert les cinq services.')
+                        }
+                        env.REGISTRY_HOST = env.ACR_LOGIN_SERVER
+                        env.IMAGE_PREFIX = env.ACR_LOGIN_SERVER
+                        env.REGISTRY_CREDENTIAL = 'azure-acr-push'
+                        env.DOCKER_DEFAULT_PLATFORM = 'linux/amd64'
+                    } else {
+                        env.REGISTRY_HOST = env.DOCKER_REGISTRY
+                        env.IMAGE_PREFIX = "${env.DOCKER_REGISTRY}/${env.DOCKER_USER}"
+                        env.REGISTRY_CREDENTIAL = 'dockerhub-id'
+                    }
                 }
             }
         }
@@ -85,9 +102,18 @@ pipeline {
                 sh '''
                     set -eu
                     for svc in $SELECTED_SERVICES; do
-                        docker build --tag "$DOCKER_REGISTRY/$DOCKER_USER/$svc:$IMAGE_TAG" "./services/$svc"
+                        docker build --tag "$IMAGE_PREFIX/$svc:$IMAGE_TAG" "./services/$svc"
                     done
                 '''
+            }
+        }
+
+        stage('Test Azure Release') {
+            when {
+                expression { params.TARGET_REGISTRY == 'acr' && params.SERVICE_NAME == 'all' }
+            }
+            steps {
+                sh 'bash scripts/test-release-images.sh'
             }
         }
 
@@ -104,7 +130,7 @@ pipeline {
                     fi
                     for svc in $SELECTED_SERVICES; do
                         trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL \
-                            --exit-code 1 "$DOCKER_REGISTRY/$DOCKER_USER/$svc:$IMAGE_TAG"
+                            --exit-code 1 "$IMAGE_PREFIX/$svc:$IMAGE_TAG"
                     done
                 '''
             }
@@ -116,7 +142,7 @@ pipeline {
             }
             steps {
                 withCredentials([usernamePassword(
-                    credentialsId: 'dockerhub-id',
+                    credentialsId: env.REGISTRY_CREDENTIAL,
                     usernameVariable: 'REGISTRY_USER',
                     passwordVariable: 'REGISTRY_TOKEN'
                 )]) {
@@ -127,12 +153,12 @@ pipeline {
                         export DOCKER_CONFIG
                         trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
 
-                        printf '%s\\n' "$REGISTRY_TOKEN" | docker login "$DOCKER_REGISTRY" \
+                        printf '%s\\n' "$REGISTRY_TOKEN" | docker login "$REGISTRY_HOST" \
                             --username "$REGISTRY_USER" --password-stdin
                         : > "$DOCKER_CONFIG/published-images"
 
                         for svc in $SELECTED_SERVICES; do
-                            repository="$DOCKER_REGISTRY/$DOCKER_USER/$svc"
+                            repository="$IMAGE_PREFIX/$svc"
                             if ! docker push "$repository:$IMAGE_TAG" > "$DOCKER_CONFIG/push.log" 2>&1; then
                                 cat "$DOCKER_CONFIG/push.log" >&2
                                 exit 1
@@ -151,12 +177,27 @@ pipeline {
                         cp "$DOCKER_CONFIG/published-images" .gitops-images
                     '''
                 }
+                archiveArtifacts artifacts: '.gitops-images'
+            }
+        }
+
+        stage('Prepare Azure GitOps Review') {
+            when {
+                expression { params.TARGET_REGISTRY == 'acr' && params.UPDATE_GITOPS }
+            }
+            steps {
+                withCredentials([gitUsernamePassword(
+                    credentialsId: 'azure-gitops-github-id',
+                    gitToolName: 'Default'
+                )]) {
+                    sh 'bash scripts/promote-azure-gitops.sh'
+                }
             }
         }
 
         stage('Prepare GitOps Review') {
             when {
-                expression { params.UPDATE_GITOPS }
+                expression { params.TARGET_REGISTRY == 'dockerhub' && params.UPDATE_GITOPS }
             }
             steps {
                 withCredentials([gitUsernamePassword(

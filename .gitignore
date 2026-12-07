@@ -22,3 +22,16 @@ Thumbs.db
 .idea/
 *.swp
 *.swo
+
+# Terraform local inputs, plans and state
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+*.tfvars.json
+*.tfbackend
+terraform.rc
+.terraformrc
+crash.*.log
+.gitops-images

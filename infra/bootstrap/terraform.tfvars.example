@@ -1,0 +1,8 @@
+subscription_id      = "00000000-0000-0000-0000-000000000000"
+location             = "francecentral"
+suffix               = "replace1"
+owner_tag            = "cloud-devops"
+operator_object_id   = "00000000-0000-0000-0000-000000000000"
+admin_username       = "azureops"
+ssh_public_key_path  = "~/.ssh/microservices-azure.pub"
+ubuntu_image_version = "0.0.0"

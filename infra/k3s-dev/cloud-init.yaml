@@ -1,0 +1,25 @@
+#cloud-config
+write_files:
+  - path: /etc/rancher/k3s/config.yaml
+    permissions: "0600"
+    content: |
+      write-kubeconfig-mode: "0600"
+      secrets-encryption: true
+      disable:
+        - traefik
+        - servicelb
+  - path: /usr/local/sbin/install-microservices-k3s
+    permissions: "0700"
+    content: |
+      #!/bin/sh
+      set -eu
+      installer=$(mktemp)
+      trap 'rm -f -- "$installer"' EXIT
+      curl --proto '=https' --tlsv1.2 -fsSL --retry 4 \
+        https://raw.githubusercontent.com/k3s-io/k3s/v1.36.7%2Bk3s1/install.sh \
+        -o "$installer"
+      printf '%s  %s\n' 46177d4c99440b4c0311b67233823a8e2fc09693f6c89af1a7161e152fbfad "$installer" |
+        sha256sum --check -
+      INSTALL_K3S_VERSION='v1.36.7+k3s1' sh "$installer" server
+runcmd:
+  - [/usr/local/sbin/install-microservices-k3s]
