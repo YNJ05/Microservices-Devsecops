@@ -78,6 +78,48 @@ resource "azurerm_monitor_data_collection_rule_association" "prometheus_dce" {
   data_collection_endpoint_id = azurerm_monitor_data_collection_endpoint.prometheus.id
 }
 
+resource "azurerm_monitor_data_collection_rule" "container_insights" {
+  name                = "${local.prefix}-ci-dcr"
+  resource_group_name = azurerm_resource_group.lab.name
+  location            = var.location
+  kind                = "Linux"
+  tags                = local.tags
+
+  destinations {
+    log_analytics {
+      workspace_resource_id = azurerm_log_analytics_workspace.lab.id
+      name                  = "ciworkspace"
+    }
+  }
+
+  data_flow {
+    streams      = ["Microsoft-ContainerLogV2"]
+    destinations = ["ciworkspace"]
+  }
+
+  data_sources {
+    extension {
+      name           = "ContainerInsightsExtension"
+      extension_name = "ContainerInsights"
+      streams        = ["Microsoft-ContainerLogV2"]
+      extension_json = jsonencode({
+        dataCollectionSettings = {
+          interval               = "1m"
+          namespaceFilteringMode = "Include"
+          namespaces             = ["app"]
+          enableContainerLogV2   = true
+        }
+      })
+    }
+  }
+}
+
+resource "azurerm_monitor_data_collection_rule_association" "container_insights" {
+  name                    = "${local.prefix}-ci-dcra"
+  target_resource_id      = azurerm_kubernetes_cluster.lab.id
+  data_collection_rule_id = azurerm_monitor_data_collection_rule.container_insights.id
+}
+
 resource "azurerm_user_assigned_identity" "telemetry" {
   for_each = local.telemetry_services
 
