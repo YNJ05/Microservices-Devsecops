@@ -5,7 +5,7 @@ metadata:
   namespace: argocd
 spec:
   sourceRepos:
-    - git@github.com:YNJ05/microservices-devsecops-observability.git
+    - git@github.com:YNJ05/Microservices-Devsecops.git
   destinations:
     - server: https://kubernetes.default.svc
       namespace: app
