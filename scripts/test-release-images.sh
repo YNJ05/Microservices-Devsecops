@@ -6,11 +6,16 @@ export IMAGE_PREFIX IMAGE_TAG
 
 scratch=$(mktemp -d)
 project="msapp-ci-${scratch##*.}"
+compose_net="${project,,}_default"
+attached_container=""
 compose=(docker compose --project-name "${project,,}" --file "$scratch/compose.yaml")
 cleanup() {
     result=$?
     if ((result != 0)); then
         "${compose[@]}" logs --no-color >&2 || true
+    fi
+    if [[ -n $attached_container ]]; then
+        docker network disconnect "$compose_net" "$attached_container" >/dev/null 2>&1 || true
     fi
     "${compose[@]}" down --timeout 5 || true
     rm -f -- "$scratch/compose.yaml"
@@ -49,7 +54,12 @@ services:
 YAML
 
 "${compose[@]}" up --detach --no-build --pull never
-url="http://$("${compose[@]}" port frontend 8080)"
+if [[ -f /.dockerenv ]] && docker network connect "$compose_net" "$(hostname)" >/dev/null 2>&1; then
+    attached_container="$(hostname)"
+    url="http://frontend:8080"
+else
+    url="http://$("${compose[@]}" port frontend 8080)"
+fi
 for ((attempt = 1; attempt <= 30; attempt++)); do
     if curl -fsS --max-time 2 "$url/gateway-health" 2>/dev/null | jq -e '
         .services | [.users.status, .orders.status, .inventory.status] | all(. == "UP")
